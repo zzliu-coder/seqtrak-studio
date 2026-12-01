@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SEQTRAK STUDIO</title>
+<link rel="stylesheet" href="src/styles/studio.css">
+<link rel="stylesheet" href="src/styles/machine.css">
+<link rel="stylesheet" href="src/styles/guide.css">
+<link rel="stylesheet" href="src/styles/sequencer.css">
+<link rel="stylesheet" href="src/styles/library.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>SEQTRAK</b><span>STUDIO</span></div>
+  <div class="conn">
+    <button class="btn ghost" id="openWireless" type="button" aria-haspopup="dialog" aria-controls="wirelessConnection">
+      <span class="led" id="ledConn" aria-hidden="true"></span><span id="connText">连接设备</span><span class="disclosure-chevron" aria-hidden="true"></span>
+    </button>
+    <button id="openDeviceSettings" class="device-settings-open" type="button" aria-haspopup="dialog" title="设备设置" aria-label="设备设置" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 5h8m4 0h2M3 10h2m4 0h8M3 15h6m4 0h4"/><circle cx="13" cy="5" r="2"/><circle cx="7" cy="10" r="2"/><circle cx="11" cy="15" r="2"/></svg></button>
+    <span class="device-battery" id="deviceBattery" hidden></span>
+  </div>
+  <div class="transport">
+    <div class="rd"><label class="lbl" for="tProj">Project</label><span class="project-controls"><select id="tProj" aria-label="工程槽" title="选择机器上的 1–8 号工程"></select><button class="machine-tool" id="projectCheckpoint" type="button" aria-haspopup="menu" aria-label="工程暂存与快照">暂存</button></span></div>
+    <div class="rd"><label class="lbl" for="tBpm">BPM</label><input id="tBpm" type="number" min="5" max="300" value="120" aria-label="速度（每分钟拍数）" title="速度（每分钟拍数）"></div>
+    <div class="rd"><label class="lbl" for="tSwing">Swing</label><input id="tSwing" type="number" min="-58" max="58" value="0" aria-label="摇摆感" title="改变拍间的时序。0 是直拍"></div>
+    <button class="playbtn recordbtn" id="tRecord" type="button" title="开始录音" aria-label="开始录音" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/></svg></button>
+    <button class="playbtn" id="tPlay" title="播放 / 停止（空格）"><svg viewBox="0 0 16 16"><path d="M3 1.5v13l11-6.5z"/></svg></button>
+  </div>
+</header>
+<dialog class="project-restore wireless-connection" id="wirelessConnection" aria-labelledby="wirelessTitle">
+  <header><h2 id="wirelessTitle">设备连接</h2><form method="dialog"><button class="machine-tool">关闭</button></form></header>
+  <section class="connection-midi" aria-label="MIDI 端口">
+    <div class="wireless-row">
+      <div><strong>MIDI 端口</strong><p id="midiConnectionStatus" role="status"></p></div>
+      <button class="btn acc" id="btnConnect" type="button">连接</button>
+    </div>
+    <div class="connection-ports">
+      <label>输入<select id="portIn"><option value="">—</option></select></label>
+      <label>输出<select id="portOut"><option value="">—</option></select></label>
+    </div>
+  </section>
+  <div class="wireless-row" id="wirelessBluetoothRow" hidden><div><strong>蓝牙 MIDI</strong><p id="wirelessBluetoothStatus" role="status"></p></div><button class="btn ghost" id="pairBluetooth" type="button">配对</button></div>
+  <div class="wireless-row" id="wirelessWifiRow" hidden><strong>Wi-Fi</strong><button class="btn ghost" id="wirelessWifi" type="button">配置</button></div>
+</dialog>
+<dialog class="project-restore" id="wifiSetupDialog" aria-labelledby="wifiSetupTitle">
+  <form id="wifiSetupForm" autocomplete="off">
+    <h2 id="wifiSetupTitle">连接 Wi-Fi</h2>
+    <p id="wifiSetupStatus" class="wifi-status" role="status"></p>
+    <div class="restore-slots wifi-setup-fields">
+      <label id="wifiNearbyRow" hidden>2.4 GHz 网络<select id="wifiNearbyNetwork"></select></label>
+      <label id="wifiSetupNameRow">网络名<input id="wifiSetupName" type="text" maxlength="32" required></label>
+      <label>密码<input id="wifiSetupKey" type="password" maxlength="63" minlength="8" required></label>
+    </div>
+    <p id="wifiScanStatus" class="wifi-status" role="status"></p>
+    <div class="restore-actions">
+      <button class="btn ghost wifi-rescan" id="wifiRescan" type="button" hidden>扫描</button>
+      <button class="btn ghost" id="wifiSetupClose" type="button">返回</button>
+      <button class="btn acc" id="wifiSetupSubmit" type="submit">保存并连接</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="project-restore device-settings" id="deviceSettings" aria-labelledby="settingsTitle">
+  <header><h2 id="settingsTitle">设备设置</h2><form method="dialog"><button class="machine-tool">关闭</button></form></header>
+  <div class="device-settings-body">
+    <div>
+      <fieldset id="samplingSettings"><legend>采样</legend></fieldset>
+      <fieldset id="clickSettings"><legend>节拍器</legend></fieldset>
+      <fieldset id="performanceSettings"><legend>演奏</legend></fieldset>
+      <fieldset id="audioGainSettings"><legend>输出增益</legend></fieldset>
+    </div>
+    <div>
+      <fieldset id="clockSettings"><legend>MIDI 时钟</legend></fieldset>
+      <fieldset id="midiOutputSettings">
+        <legend>MIDI 输出</legend>
+        <label for="midiOutputPort">接口<select id="midiOutputPort"><option value="usb">USB</option><option value="bluetooth">蓝牙</option><option value="midi">MIDI 接口</option></select></label>
+      </fieldset>
+      <fieldset id="midiThruSettings"><legend>MIDI 转发</legend></fieldset>
+    </div>
+  </div>
+</dialog>
+<dialog class="project-restore fx-picker" id="fxPicker" aria-labelledby="fxPickerTitle">
+  <form id="fxPickerForm">
+    <header class="fx-picker-heading">
+      <h2 id="fxPickerTitle">效果预设</h2>
+      <input id="fxSearch" type="search" aria-label="搜索效果" placeholder="搜索中文或英文" autocomplete="off">
+    </header>
+    <div id="fxCategories" class="fx-categories" role="group" aria-label="效果分类"></div>
+    <div id="fxChoice" class="fx-choices" role="group" aria-label="效果预设"></div>
+    <p id="fxPickerStatus" role="status" hidden></p>
+    <div class="restore-actions">
+      <button class="btn ghost" id="fxPickerClose" type="button">关闭</button>
+      <button class="btn acc" id="fxPickerApply" type="submit" disabled>应用</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="project-restore arrangement-dialog" id="generateArrangement" aria-labelledby="generateArrangementTitle">
+  <form>
+    <h2 id="generateArrangementTitle">生成编排</h2>
+    <div class="restore-slots arrangement-fields">
+      <label>从哪里开始<select id="arrangementSource"></select></label>
+      <label>整首长度<select id="arrangementLength"><option value="16">16 小节</option><option value="24">24 小节</option><option value="32">32 小节</option></select></label>
+    </div>
+    <p id="generateArrangementStatus" role="status"></p>
+    <div class="restore-actions">
+      <button type="button" class="btn ghost" id="cancelGenerateArrangement">取消</button>
+      <button type="submit" class="btn acc">预览编排</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="project-restore arrangement-dialog" id="paletteComparison" aria-labelledby="paletteTitle">
+  <h2 id="paletteTitle">配器对比</h2>
+  <div class="palette-transport">
+    <div class="seg" id="paletteChoices" role="group" aria-label="选择试听配器">
+      <button type="button" data-palette="0">A · 柔和原声</button>
+      <button type="button" data-palette="1">B · 粗粝电子</button>
+    </div>
+    <button type="button" class="btn acc" id="playPalette">试听 A</button>
+  </div>
+  <dl class="palette-voices" id="paletteVoices"></dl>
+  <div class="palette-footer">
+    <p id="paletteStatus" role="status"></p>
+    <form method="dialog"><button type="submit" class="btn ghost">关闭</button></form>
+  </div>
+</dialog>
+<dialog class="project-restore" id="drumMotion" aria-labelledby="drumMotionTitle">
+  <form>
+    <h2 id="drumMotionTitle">编辑旋钮变化</h2>
+    <p id="drumMotionRange"></p>
+    <div class="restore-slots motion-fields">
+      <label>参数<select id="drumMotionField"></select></label>
+      <label>起点<input id="drumMotionStart" type="number" required></label>
+      <label>终点<input id="drumMotionEnd" type="number" required></label>
+    </div>
+    <p id="drumMotionStatus" role="status"></p>
+    <div class="restore-actions">
+      <button type="button" class="btn ghost" id="closeDrumMotion">取消</button>
+      <button type="submit" class="btn acc">应用变化</button>
+    </div>
+  </form>
+</dialog>
+<nav class="tabs">
+  <button data-tab="machine">机器视图</button>
+  <button data-tab="seq">编曲</button>
+  <button data-tab="library">素材</button>
+</nav>
+<main>
+  <section class="tab" id="tab-machine" aria-label="机器视图">
+    <div class="machine-view-controls">
+      <div class="seg" role="group" aria-label="面板显示">
+        <button type="button" data-panel-mode="live" class="on" aria-pressed="true">真机</button>
+        <button type="button" data-panel-mode="lesson" aria-pressed="false">教学图</button>
+      </div>
+    </div>
+    <div class="machine-wrap" id="machineWrap"><div id="machine"></div><div id="lessonPanelLarge" class="lesson-panel-large" hidden aria-label="教学图"></div></div>
+    <div class="machine-tools">
+      <section class="guide" id="learnMachine" aria-labelledby="guideTitle">
+        <header class="guide-head">
+          <h2 id="guideTitle">用 SEQTRAK 做一首歌</h2>
+          <button class="machine-tool" id="openLessonReference" type="button" aria-haspopup="dialog">查按键</button>
+        </header>
+        <div class="guide-shell">
+          <nav class="stepper" id="stepper" aria-label="课程进度"></nav>
+          <div class="lesson" id="lesson"></div>
+          <div class="lesson-observe">
+            <figure class="lesson-figure" id="lessonFigure">
+              <div class="lesson-diagram" id="lessonDiagram" aria-hidden="true"></div>
+              <figcaption id="lessonOutcome"></figcaption>
+            </figure>
+            <div class="lesson-monitor" id="lessonMonitor"></div>
+          </div>
+        </div>
+      </section>
+      <dialog class="project-restore lesson-reference" id="lessonReference" aria-labelledby="referenceTitle">
+        <header><h2 id="referenceTitle">按键速查</h2><form method="dialog"><button class="machine-tool">关闭</button></form></header>
+      </dialog>
+      <div class="machine-toolbar" role="group" aria-label="机器工具">
+        <div class="machine-utilities">
+          <button class="machine-tool machine-export" id="backupProjects" type="button" title="把机器上的 8 个工程下载到电脑" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.75m-3-3 3 3 3-3M3 11.5v2h10v-2"/></svg>导出 8 个工程</button>
+          <button class="machine-tool" id="wifiBackup" type="button" aria-haspopup="dialog" title="选一个工程，通过 Wi-Fi 下载备份" hidden>Wi-Fi 备份</button>
+          <button class="machine-tool" id="importProject" type="button" title="选择电脑上的备份，再指定要恢复到机器的工程槽"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5m-3 3 3-3 3 3M3 11.5v2h10v-2"/></svg>恢复工程</button>
+          <input id="archiveFile" type="file" accept=".gz,.json" hidden>
+          <button class="machine-tool" id="importYamahaArchive" type="button">导入 Yamaha 备份</button>
+          <input id="yamahaArchiveFolder" type="file" webkitdirectory hidden>
+          <button class="machine-tool" id="restoreRecent" type="button" aria-haspopup="dialog" title="查看 Studio 上次覆盖各槽之前保存的工程" hidden>覆盖前备份</button>
+          <button class="machine-tool" type="button" data-machine-panel="midiLog" aria-controls="midiLog" aria-expanded="false">MIDI 日志<svg class="tool-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg></button>
+        </div>
+      </div>
+      <dialog class="project-restore" id="restoreDialog" aria-labelledby="restoreTitle">
+        <h2 id="restoreTitle">恢复工程</h2>
+        <p id="archiveName"></p>
+        <div class="restore-slots">
+          <label>备份中的工程<select id="archiveSource"></select></label>
+          <span aria-hidden="true">→</span>
+          <label>真机目标槽<select id="archiveTarget"></select></label>
+        </div>
+        <div class="restore-slots restore-method" id="restoreMethod" hidden>
+          <label>传输方式<select id="archiveTransport"><option value="midi">MIDI</option><option value="wifi">Wi-Fi</option></select></label>
+        </div>
+        <p id="restoreMessage" role="status"></p>
+        <a id="restoreOriginal" hidden>下载覆盖前的工程</a>
+        <div class="restore-actions">
+          <button class="btn ghost" id="restoreSaveImport" type="button" hidden>另存 Studio 备份</button>
+          <button class="btn ghost" id="restoreClose" type="button">取消</button>
+          <button class="btn acc" id="restoreConfirm" type="button" disabled>继续恢复…</button>
+        </div>
+      </dialog>
+      <dialog class="project-restore" id="wifiBackupDialog" aria-labelledby="wifiBackupTitle">
+        <form id="wifiBackupForm">
+          <h2 id="wifiBackupTitle">Wi-Fi 备份</h2>
+          <div class="restore-slots"><label>真机工程<select id="wifiBackupSlot"></select></label></div>
+          <div class="restore-actions">
+            <button class="btn ghost wifi-setup-open" id="wifiSetupOpen" type="button" aria-haspopup="dialog" hidden>换网络</button>
+            <button class="btn ghost" id="wifiBackupClose" type="button">关闭</button>
+            <button class="btn acc" id="wifiBackupSubmit" type="submit">下载</button>
+          </div>
+        </form>
+      </dialog>
+      <section class="midi-log" id="midiLog" aria-label="MIDI 日志" hidden>
+        <div class="mlog">
+          <div><span class="lbl">接收</span><ol id="logIn"></ol></div>
+          <div><span class="lbl">发送</span><ol id="logOut"></ol></div>
+        </div>
+        <a class="log-doc" href="docs/开发进度.md">开发进度</a>
+      </section>
+    </div>
+  </section>
+  <section class="tab" id="tab-seq" aria-label="编曲">
+    <div class="seq-workspace-line">
+      <nav class="seq-modes seg" aria-label="编曲工作区">
+        <button type="button" data-workspace="sequence">音序</button>
+        <button type="button" data-workspace="arrangement">编排</button>
+      </nav>
+      <div id="auditionTransport"></div>
+      <button class="btn ghost" id="editShortcuts" type="button" aria-haspopup="dialog" aria-controls="editShortcutsDialog">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4.5" width="15" height="11" rx="1.5"/><path d="M6 8h1m2.5 0h1M13 8h1M6 11h1m2.5 0h1M13 11h1M8 13.5h4"/></svg>快捷键
+      </button>
+    </div>
+    <dialog class="project-restore shortcut-reference" id="editShortcutsDialog" aria-labelledby="editShortcutsTitle">
+      <header><h2 id="editShortcutsTitle"></h2><form method="dialog">
+        <button class="surface-close" aria-label="关闭快捷键" autofocus><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+      </form></header>
+      <dl id="editShortcutsList"></dl>
+    </dialog>
+    <div id="sequence">
+      <div class="seqbar" id="seqbar"></div>
+      <div class="seqwrap">
+        <div class="grid-region"><div class="gridbox"><div class="grid" id="grid"></div></div></div>
+        <div class="inspector-slot" id="inspectorSlot" hidden>
+          <aside class="inspector" id="seqInspector" aria-label="参数">
+            <div class="inspector-head">
+              <div class="inspector-tabs seg">
+                <button type="button" data-inspector="detail" aria-controls="detail">格子</button>
+                <button type="button" data-inspector="soundPane" aria-controls="soundPane">音色</button>
+                <button type="button" data-inspector="drawer" aria-controls="drawer">效果</button>
+              </div>
+              <button type="button" class="surface-close" id="closeInspector" aria-label="收起参数" title="收起参数"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
+            </div>
+            <div class="detail" id="detail" hidden></div>
+            <div class="sound-pane" id="soundPane" hidden>
+              <select id="trackType" aria-label="轨道类型" hidden><option value="drum">Drum</option><option value="drumkit">DrumKit</option><option value="synth">Synth</option></select>
+              <section class="library library-picker" id="libraryPicker" aria-label="选音色" hidden></section>
+              <div class="sound-settings" id="soundSettings"></div>
+            </div>
+            <div class="drawer" id="drawer" hidden>
+              <div class="drawer-heading"><strong id="drawerTrack"></strong></div>
+              <div class="body" id="drawerBody"></div>
+            </div>
+          </aside>
+        </div>
+        <div class="proll" id="proll" aria-label="钢琴卷帘" hidden></div>
+      </div>
+    </div>
+    <section class="arrangement" id="arrangement" aria-label="编排草稿" hidden></section>
+  </section>
+  <section class="tab" id="tab-library" aria-label="素材">
+    <div id="libraryPage" class="library library-page"></div>
+    <input id="soundFile" type="file" accept=".wav,.syx" hidden>
+  </section>
+</main>
+<aside class="studio-notice" id="studioNotice" popover="manual" aria-label="Studio 提醒">
+  <span class="notice-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path id="noticeGlyph"/></svg></span>
+  <div class="notice-content">
+    <div role="status" aria-atomic="true">
+      <div class="notice-title" id="noticeTitle"></div>
+      <div class="notice-detail" id="noticeDetail" hidden></div>
+    </div>
+    <progress class="notice-progress" id="noticeProgress" max="100" aria-label="操作进度" hidden></progress>
+  </div>
+  <button class="surface-close notice-close" type="button" id="noticeClose" aria-label="关闭提醒" hidden>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+  </button>
+</aside>
+<dialog class="studio-notice studio-confirm" id="studioConfirm" aria-labelledby="confirmTitle" aria-describedby="confirmDetail">
+  <span class="notice-icon" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 6.25v4.5m0 2.5v.1M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"/></svg></span>
+  <div class="notice-content">
+    <h2 class="notice-title" id="confirmTitle"></h2>
+    <p class="notice-detail" id="confirmDetail"></p>
+    <ul class="confirm-affected" id="confirmAffected" hidden></ul>
+  </div>
+  <form class="confirm-actions" method="dialog">
+    <button class="btn ghost" id="confirmCancel" value="cancel" autofocus>取消</button>
+    <button class="btn ghost confirm-apply" id="confirmApply" value="apply"></button>
+  </form>
+</dialog>
+<script src="src/device/project-image.js"></script>
+<script src="src/device/pattern-steps.js"></script>
+<script src="src/device/project-archive.js"></script>
+<script src="src/device/yamaha-project-archive.js"></script>
+<script src="src/device/midi.js"></script>
+<script src="src/device/content-catalog.js"></script>
+<script src="src/device/sample-waveform.js"></script>
+<script src="src/device/sampler-trim.js"></script>
+<script src="src/device/sampler-tone.js"></script>
+<script src="src/device/wav-import.js"></script>
+<script src="src/device/sound-import.js"></script>
+<script src="src/device/project-transfer.js"></script>
+<script src="src/device/project-store.js"></script>
+<script src="src/device/mixer.js"></script>
+<script src="src/device/effect-types.js"></script>
+<script src="src/device/effects.js"></script>
+<script src="src/device/arrangement-workflow.js"></script>
+<script src="src/device/studio.js"></script>
+<script src="src/device/wifi-transfer.js"></script>
+<script src="src/device/factory-sounds.js"></script>
+<script src="src/device/asset-library.js"></script>
+<script src="src/device/library-audition.js"></script>
+<script src="src/device/range-audition.js"></script>
+<script src="src/ui/shared.js"></script>
+<script src="src/ui/device-settings.js"></script>
+<script src="src/ui/editor.js"></script>
+<script src="src/ui/panel-rules.js"></script>
+<script src="src/ui/range-audition.js"></script>
+<script src="src/ui/arrangement-edit.js"></script>
+<script src="src/ui/sound-history.js"></script>
+<script src="src/ui/effects.js"></script>
+<script src="src/ui/fx-strips.js"></script>
+<script src="src/ui/sampler-edit.js"></script>
+<script src="src/ui/machine.js"></script>
+<script src="src/ui/lesson-score.js"></script>
+<script src="src/ui/lesson-walkthrough-start.js"></script>
+<script src="src/ui/lesson-walkthrough-melody.js"></script>
+<script src="src/ui/lesson-walkthrough-finish.js"></script>
+<script src="src/ui/lesson-panel.js"></script>
+<script src="src/ui/lesson-audio.js"></script>
+<script src="src/ui/piano-roll.js"></script>
+<script src="src/ui/step-window.js"></script>
+<script src="src/ui/sequencer.js"></script>
+<script src="src/ui/palette-comparison.js"></script>
+<script src="src/ui/arrangement.js"></script>
+<script src="src/ui/lessons.js"></script>
+<script src="src/ui/lesson-reference.js"></script>
+<script src="src/ui/project-archive.js"></script>
+<script src="src/ui/yamaha-project-archive.js"></script>
+<script src="src/ui/wifi-backup.js"></script>
+<script src="src/ui/wireless-connection.js"></script>
+<script src="src/ui/content-catalog.js"></script>
+<script src="src/ui/start.js"></script>
+<script src="mcp/file-actions.js"></script>
+<script src="mcp/bridge-client.js" data-overlay="off"></script>
+</body>
+</html>

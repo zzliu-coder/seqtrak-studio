@@ -1,0 +1,111 @@
+/* Same panel, keycaps and section rhythm as the machine and sequencer. */
+.guide{margin:20px 0 16px}
+.guide-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px}
+.guide-head h2{font-size:16px;margin:0;font-weight:700;letter-spacing:.09em}
+.guide-shell{display:grid;grid-template-columns:112px minmax(290px,.88fr) minmax(0,1.25fr);background:var(--panel);border:1px solid var(--rule);border-radius:8px;box-shadow:inset 0 1px var(--key-highlight);overflow:hidden}
+.machine-view-controls{display:flex;justify-content:flex-end;width:calc(100% * 1603 / 1661);max-width:1398px;margin:6px auto 0}
+.machine-view-controls button{min-height:28px;font-size:11px}
+.machine-wrap.teaching{position:relative}
+.machine-wrap.teaching #machine{visibility:hidden}
+.lesson-panel-large{position:absolute;top:clamp(0px,1vw,14px);left:max(0px,calc((100% - 1450px) / 2));width:100%;min-width:720px;max-width:1450px;aspect-ratio:1661 / 505}
+@media (max-width:960px) and (pointer:coarse){.lesson-panel-large{min-width:900px}}
+.lesson-panel-large[hidden]{display:none}
+.stepper{background:var(--panel2);border-right:1px solid var(--rule);padding:10px;display:flex;flex-direction:column;gap:3px}
+.stepper button{justify-content:flex-start;min-height:36px;padding-inline:12px}
+.stepper button.on{background:var(--warm);color:var(--warm-ink)}
+.lesson,.lesson-monitor{min-width:0;padding:16px}
+.lesson-observe{min-width:0}
+.lesson{border-right:1px solid var(--rule)}
+.lesson-step-top,.lesson-monitor-bar{display:flex;justify-content:space-between;align-items:center;min-height:30px;gap:8px;margin-bottom:9px}
+.lesson-arrows{flex:none}
+.lesson-arrows button{font:600 20px/1 var(--f);min-width:34px;min-height:28px;padding:0 9px}
+.lesson-arrows button.next{font:700 11px var(--f);white-space:nowrap}
+.lesson-arrows button:disabled{opacity:.32;cursor:default}
+.lesson h3{font-size:clamp(18px,1.65vw,24px);margin:0 0 7px;line-height:1.28}
+.lesson-step-top h3{margin:0}
+.lesson p{margin:0 0 7px;line-height:1.65}
+.lesson-instruction{display:grid;gap:12px;margin:13px 0 12px;padding-bottom:13px;border-bottom:1px solid var(--rule)}
+.lesson-action-nav{display:flex;flex-wrap:wrap;gap:5px}
+.lesson-action-nav button{min-width:30px;min-height:29px;border:1px solid var(--rule);border-radius:3px;background:var(--key-face);font:600 12px var(--mono);color:var(--ink2)}
+.lesson-action-nav button:hover{color:var(--ink);background:var(--key)}
+.lesson-action-nav button.on{color:var(--warm-ink);background:var(--warm);border-color:var(--selection-edge)}
+.lesson .lesson-action-text{margin:0;font-size:14px;line-height:1.65;min-height:3.3em}
+.lesson .lesson-fx-hint{margin:0;padding-inline-start:8px;border-inline-start:2px solid var(--selection-edge);color:var(--warm-ink);font-size:12px}
+.lesson-action-next{min-height:32px;background:var(--warm);border-color:var(--rule);color:var(--warm-ink);letter-spacing:0}
+.lesson-action-next[hidden]{display:none}
+.lesson-figure{margin:0;padding:16px 16px 12px;border-bottom:1px solid var(--rule)}
+.lesson-diagram{box-sizing:border-box;width:100%;height:clamp(128px,15vw,218px);overflow:hidden;background:var(--body);border:1px solid var(--rule);border-radius:5px}
+.lesson-figure figcaption{margin-top:8px;font-size:13px;line-height:1.55;color:var(--ink2)}
+.lesson .lesson-hear{color:var(--ink2);font-size:13px}
+.lesson .machine-tool{margin-left:-6px}
+.lesson-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+.lesson-actions .btn{min-height:32px;letter-spacing:0;padding-inline:10px}
+.lesson-actions .btn:not(.ghost),.lesson-listening .btn.on{background:var(--warm);border-color:var(--rule);color:var(--warm-ink)}
+.lesson-actions .btn:not(:disabled):hover{background:var(--key);color:var(--ink)}
+.lesson-listening{margin:0 0 9px}
+.lesson-monitor .lbl,.lesson-readout{font-size:11px}
+.lesson-readout{color:var(--ink2);font-variant-numeric:tabular-nums}
+.lesson-monitor .machine-tool{min-height:26px}
+.lesson-pages button{min-width:31px;padding:3px 8px}
+.lesson-grid-scroll{overflow-x:auto;scrollbar-width:thin;padding:2px 1px 5px}
+.lesson-grid{display:grid;grid-template-columns:78px repeat(16,minmax(17px,1fr));gap:4px;min-width:414px;max-width:790px}
+.lesson-grid .cell{display:grid;place-content:center;font-size:10px;border-radius:3px}
+.lesson-grid .cell small{position:absolute;right:1px;top:0;font:8px var(--mono)}
+.lesson-grid .cell.target{outline:1px dashed var(--warm-ink);outline-offset:-2px}
+.lesson-grid .cell .v{height:1px;bottom:4px}
+.lesson-track{display:flex;align-items:center;justify-content:space-between;padding-inline:5px;border-radius:3px;font:700 10px var(--mono);white-space:nowrap}
+.lesson-track i{font-style:normal;color:var(--ink2)}
+.lesson-track.on{color:var(--warm-ink);background:var(--warm)}
+.lesson-track.muted{opacity:.55}
+.lesson-count{text-align:center;color:var(--ink2);font:10px var(--mono)}
+.lesson-caption{font-size:11px;color:var(--ink2);margin:5px 0 0}
+.lesson-scenes{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(62px,1fr));gap:5px;margin:0;padding:0}
+.lesson-scenes li{display:flex;flex-direction:column;gap:4px;padding:8px;border:1px solid var(--rule);border-radius:4px;background:var(--key-face);box-shadow:inset 0 1px var(--key-highlight)}
+.lesson-scenes .on{background:var(--warm);color:var(--warm-ink)}
+.lesson-scenes [data-example-scene]{position:relative;overflow:hidden}
+.lesson-scenes [data-example-scene].on::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:var(--scene-progress,0%);background:var(--selection-edge)}
+.lesson-scenes b{font-size:13px}
+.lesson-scenes span{font-size:11px;color:var(--ink2)}
+.lesson-scenes-live{margin-top:7px}
+@media(max-width:1080px){
+  .guide-shell{grid-template-columns:minmax(230px,.9fr) minmax(0,1.3fr)}
+  .stepper{grid-column:1/-1;flex-direction:row;border-right:0;border-bottom:1px solid var(--rule);padding:5px 8px}
+}
+@media(max-width:720px){
+  .guide{margin-top:14px}
+  .guide-shell{grid-template-columns:minmax(0,1fr)}
+  .stepper{overflow:auto;scrollbar-width:thin}
+  .stepper button{flex:none;min-height:32px}
+  .lesson{border-right:0;border-bottom:1px solid var(--rule)}
+  .lesson,.lesson-monitor{padding:12px}
+  .lesson-figure{padding:12px}
+  .lesson-grid-scroll{margin-right:-3px}
+  .lesson-grid{grid-template-columns:58px repeat(16,minmax(14px,1fr));gap:3px;min-width:330px}
+  .lesson-grid .cell{font-size:8px}
+  .lesson-scenes li{padding:5px}
+}
+
+.lesson-reference{width:min(660px,calc(100% - 24px));max-height:min(700px,85dvh);overflow:auto}
+.lesson-reference header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.lesson-reference header h2{margin:0;font-size:16px;letter-spacing:.07em}
+.lesson-reference .ref-row{border-top:1px solid var(--rule)}
+.lesson-reference .ref-row > summary{cursor:pointer;padding:8px 0}
+.lesson-reference .ref-practice{display:grid;gap:8px;padding:0 0 12px 14px}
+.lesson-reference .ref-practice .machine-tool{justify-self:start}
+.lesson-reference .ref-result{color:var(--ink2)}
+.lesson-reference .ref-diagram{height:clamp(92px,18vw,150px)}
+.lesson-reference .ref-links{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+.lesson-reference .ref-links a{background:var(--key-face);border-color:var(--rule);min-height:25px;text-decoration:none}
+.lesson-reference p{margin:0;font-size:13px}
+.lesson-reference .ref-search input{width:100%;min-height:34px}
+.lesson-reference .ref-topic > summary{cursor:pointer;min-height:34px;padding-block:8px}
+
+.lesson .lesson-goal{color:var(--ink);font-size:14px}
+.lesson-instruction-links,.lesson-step-examples{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.lesson-instruction-links .machine-tool{margin:0}
+.lesson-example-strip{margin-bottom:11px}
+.lesson-example-strip .lesson-caption{margin:0 0 5px}
+.lesson-example-steps{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:3px;max-width:650px}
+.lesson-example-steps span{min-height:22px;display:grid;place-items:center;border:1px solid var(--rule);border-radius:3px;background:var(--key-face);font:10px var(--mono);color:var(--ink2)}
+.lesson-example-steps .on{background:var(--warm);border-color:var(--selection-edge);color:var(--warm-ink)}
+.lesson-example-steps .ph{box-shadow:inset 0 -2px var(--selection-edge)}

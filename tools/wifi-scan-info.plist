@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>local.seqtrak.studio.wifi-scan</string>
+  <key>CFBundleExecutable</key><string>WiFi Scan</string>
+  <key>CFBundleDisplayName</key><string>SEQTRAK Studio</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSUIElement</key><true/>
+  <key>NSLocationUsageDescription</key><string>用于显示 SEQTRAK 可连接的附近 Wi-Fi。</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>用于显示 SEQTRAK 可连接的附近 Wi-Fi。</string>
+</dict>
+</plist>
