@@ -14,10 +14,20 @@
   var seqTab = $('tab-seq'), sequence = $('sequence');
   var grid = $('grid'), detail = $('detail'), bar = $('seqbar');
   var scroller = grid.parentElement;
+  var mirroredScroll = new WeakMap();
+  var stepViews = [16, 32, 64, 128];
   var stepWindow = UI.createStepWindow({ grid: grid, scroller: scroller, getView: function () { return view; }, setView: setStepView });
   var inspectorSlot = $('inspectorSlot'), inspectorPanel = null;
   var inspectorTabs = Array.from(document.querySelectorAll('[data-inspector]'));
   var audition, singlePassEnd;
+  UI.sequenceTrackView = function (track, song = ST.songPlayback(), project = ST.project()) {
+    var pattern = song ? song.row?.patterns[track] ?? null : M.tracks[track].pattern;
+    var length = pattern == null ? 0 : project.len[track][pattern] || 16;
+    var pending = !!song && pattern != null && ST.hasPendingPatternEdits(track, pattern);
+    var loaded = !song || pattern != null && !pending && ((ST.isDrum(track) ? project.drumLoaded : project.synthLoaded) ||
+      ST.hasPatternContent(track, pattern));
+    return { pattern, length, loaded, pending, following: !!song };
+  };
   function stopSequenceAudition() { audition?.abort(); }
   UI.isSequenceAuditioning = () => !!audition;
   UI.stopSequenceAudition = stopSequenceAudition;
@@ -26,8 +36,9 @@
   }
   var playback = UI.createPlaybackControls({
     visible: sequenceVisible,
-    length: function () { return Math.max(...M.tracks.map(function (track, index) { return UI.len(index); })); },
-    patternLoop: true, onRangeChange: stopSequenceAudition,
+    length: function () { return ST.songPlayback() ? 0 : Math.max(...M.tracks.map(function (track, index) { return UI.len(index); })); },
+    patternLoop: function () { return !ST.project().song?.length || !!UI.sequencePlaybackSelection(); },
+    onRangeChange: stopSequenceAudition,
     trackMuted: sequenceMuted, onMixChange: paintTrackMutes, cellSelection: selection,
     clearCellSelection: function () { stopSequenceAudition(); UI.clearSequenceSelection(); refreshSelection(); }
   });
@@ -51,9 +62,8 @@
       UI.paintHeader();
     }
   }
-  UI.playSequence = async function () {
-    var selection = UI.sequencePlaybackSelection();
-    if (selection) return playSelection(selection, playback.loopEnabled);
+  UI.playSequenceSelection = function (selection) { return playSelection(selection, playback.loopEnabled); };
+  UI.playCurrentPatterns = async function () {
     var result = await UI.run('playPattern');
     if (result?.playing && !playback.loopEnabled()) {
       var lengths = M.tracks.map((_, track) => UI.len(track));
@@ -82,7 +92,28 @@
   function paintGridEdge() {
     scroller.parentElement.classList.toggle('more-right', scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
   }
-  scroller.addEventListener('scroll', paintGridEdge, { passive: true });
+  UI.sequenceTimelineOffset = function () { return scroller.scrollLeft; };
+  UI.syncSequenceTimeline = function (source) {
+    var roll = UI.pianoRoll.timeline();
+    if (!roll || !sequenceVisible() || source !== scroller && source !== roll.scroller ||
+        mirroredScroll.get(source) === source.scrollLeft) return;
+    mirroredScroll.delete(source);
+    if (source === roll.scroller && UI.len(roll.track) > view &&
+        source.scrollLeft > scroller.scrollWidth - scroller.clientWidth + grid.firstElementChild.querySelector('.count').offsetWidth) {
+      var left = source.scrollLeft / roll.stepWidth;
+      setStepView(stepViews.find(size => size >= UI.len(roll.track)), false);
+      scroller.scrollLeft = left * UI.pianoRoll.timeline().stepWidth;
+      source = scroller;
+      roll = UI.pianoRoll.timeline();
+    }
+    var target = source === scroller ? roll.scroller : scroller;
+    target.scrollLeft = source.scrollLeft;
+    mirroredScroll.set(target, target.scrollLeft);
+  };
+  scroller.addEventListener('scroll', function () {
+    paintGridEdge();
+    UI.syncSequenceTimeline(scroller);
+  }, { passive: true });
 
   /* ---------- top bar ---------- */
   function segBtns(items, cur, fn) {
@@ -90,10 +121,10 @@
     items.forEach(function (it) { var b = h('button', { class: it[0] === cur ? 'on' : '' }, it[1]); b.onclick = function () { fn(it[0]); }; s.appendChild(b); });
     return s;
   }
-  function setStepView(steps) {
+  function setStepView(steps, remember = true) {
     closePop();
     view = steps;
-    try { localStorage.setItem('seqtrak-studio-view', steps); } catch (_) {}
+    if (remember) try { localStorage.setItem('seqtrak-studio-view', steps); } catch (_) {}
     renderAll();
   }
   function draftLabel(row, conflictsOnly) {
@@ -145,7 +176,7 @@
     return button;
   });
   function paintHistory() {
-    var locked = M.busy && !ST.verifyingDrumEdits();
+    var locked = !!ST.songPlayback() || M.busy && !ST.verifyingDrumEdits();
     edit.paintHistoryButton(historyButtons[0], 'undo', edit.patterns, locked);
     edit.paintHistoryButton(historyButtons[1], 'redo', edit.patterns, locked);
   }
@@ -202,10 +233,13 @@
   $('closeInspector').before(soundHistory);
   UI.soundHistory.onChange(paintSoundUndo);
   paintSoundUndo();
+  var patternCaption;
   function mountBar() {
-    var c1 = h('div', { class: 'rd' }); c1.appendChild(h('span', { class: 'lbl' }, 'Pattern · 全部轨'));
+    var c1 = h('div', { class: 'rd' });
+    patternCaption = h('span', { class: 'lbl' }, 'Pattern · 全部轨');
+    c1.appendChild(patternCaption);
     var patternControls = h('div', { class: 'pattern-controls' });
-    patterns = segBtns([0, 1, 2, 3, 4, 5].map(function (p) { return [p, UI.PAT[p]]; }), allSame(), function (p) {
+    patterns = segBtns([0, 1, 2, 3, 4, 5].map(function (p) { return [p, UI.PAT[p]]; }), allSame(M.tracks.map(track => track.pattern)), function (p) {
       UI.run('setPatternAll', { pattern: p });
     });
     patternControls.appendChild(patterns);
@@ -220,7 +254,7 @@
     c1.appendChild(patternControls);
     bar.appendChild(c1);
     var c2 = h('div', { class: 'rd' }); c2.appendChild(h('span', { class: 'lbl' }, '显示格数'));
-    steps = segBtns([[16, '16'], [32, '32'], [64, '64'], [128, '128']], view, setStepView);
+    steps = segBtns(stepViews.map(size => [size, String(size)]), view, setStepView);
     c2.appendChild(steps);
     bar.appendChild(c2);
     bar.appendChild(stepWindow.jump);
@@ -250,11 +284,15 @@
     bar.appendChild(quantize);
   }
   function renderBar() {
-    var active = allSame();
+    var song = ST.songPlayback();
+    var active = allSame(song ? song.row?.patterns || [] : M.tracks.map(track => track.pattern));
+    patternCaption.textContent = song ? song.scene == null ? '正在确认播放段落' :
+      '正在播放 · 第 ' + (song.scene + 1) + ' 段' : 'Pattern · 全部轨';
+    patternCaption.title = song ? '正在跟随真机编排。停播后可编辑音序' : '';
     Array.from(patterns.children).forEach(function (button, i) {
       button.classList.toggle('on', active === i);
       button.setAttribute('aria-pressed', String(active === i));
-      button.disabled = M.patternCount === 3 && i >= 3;
+      button.disabled = !!song || M.patternCount === 3 && i >= 3;
     });
     Array.from(steps.children).forEach(function (button) { button.classList.toggle('on', Number(button.textContent) === view); });
     range.hidden = !ST.isDuplex();
@@ -265,7 +303,7 @@
     roll.title = UI.pianoRoll.isOpen() ? '收起钢琴卷帘' : '打开钢琴卷帘，编辑音高和音长';
     paintSync();
   }
-  function allSame() { var p = M.tracks[0].pattern; for (var t = 1; t < 11; t++) if (M.tracks[t].pattern !== p) return -1; return p; }
+  function allSame(patterns) { return patterns.every(pattern => pattern === patterns[0]) ? patterns[0] ?? -1 : -1; }
   function openPatternMenu(track, event) {
     var project = M.project, pattern = M.tracks[track].pattern, trackName = ST.TRACKS[track].name, online = ST.isConnected();
     var count = M.patternCount ?? 6;
@@ -357,7 +395,7 @@
     paintHistory();
     fxPreset.disabled = !ST.isDuplex() || !ST.hasCurrentProject() || !!M.busy;
     paintSoundUndo();
-    range.disabled = !!M.busy || M.patternCount == null;
+    range.disabled = !!ST.songPlayback() || !!M.busy || M.patternCount == null;
     choose.disabled = !!M.busy;
   }
 
@@ -416,15 +454,16 @@
       rowEls.push({ row: row, cells: cells, pl: pl, mb: mb, sb: sb, ln: ln });
     });
   }
-  function paintCell(track, step, notes) {
-    var cell = cellEls[track][step], project = ST.project(), pattern = M.tracks[track].pattern;
-    var drum = ST.isDrum(track), kit = ST.isDrumKit(track), len = project.len[track][pattern];
-    var velocity = drum ? project.drum[track][pattern][step] : undefined;
+  function paintCell(track, step, notes, lane = UI.sequenceTrackView(track), project = ST.project()) {
+    var cell = cellEls[track][step], { pattern, length, loaded, following } = lane;
+    var drum = ST.isDrum(track), kit = ST.isDrumKit(track);
+    var velocity = loaded && drum ? project.drum[track][pattern][step] : undefined;
     var on = drum ? velocity != null : !!notes.length;
     var label = ST.TRACKS[track].name + ' 第 ' + (step + 1) + ' 格';
-    var title = drum ? '按住 Shift 点选，保留鼓格状态' : '';
+    var title = !loaded ? lane.pending ? '这套 Pattern 有未写入的修改' : '尚未读取这一段的音序' : following ? '查看正在播放的格子' :
+      drum ? '按住 Shift 点选，保留鼓格状态' : '';
     var content = '';
-    if (drum && !on && UI.hasDrumLocks(project.drumDetails[track][pattern][step])) {
+    if (loaded && drum && !on && UI.hasDrumLocks(project.drumDetails[track][pattern][step])) {
       content = '<span class="motion-mark" aria-hidden="true"></span>';
       label += ' · 参数动作';
       title = '参数动作 · Shift 点选查看';
@@ -447,9 +486,9 @@
     cell.classList.toggle('syn', !drum && !kit);
     cell.classList.toggle('on', on);
     cell.classList.toggle('kit', kit);
-    cell.classList.toggle('out', step >= len);
+    cell.classList.toggle('out', !loaded || step >= length);
     if (cell.getAttribute('aria-label') !== label) cell.setAttribute('aria-label', label);
-    var lamp = step < len ? UI.panelRules.stepLamp(track, step, notes) : '';
+    var lamp = loaded && step < length ? UI.panelRules.stepLamp(track, step, notes, pattern) : '';
     if (cell.dataset.lamp !== lamp) cell.dataset.lamp = lamp;
     if (cell.title !== title) cell.title = title;
     if (cell.innerHTML !== content) cell.innerHTML = content;
@@ -458,29 +497,33 @@
     var scrollLeft = scroller.scrollLeft;
     var focused = grid.contains(document.activeElement) ? document.activeElement : null;
     if (mountedView !== view) { mountGrid(); patternOnly = false; }
-    var project = ST.project();
+    var project = ST.project(), song = ST.songPlayback();
     rowEls.forEach(function (ui, track) {
-      var state = M.tracks[track], pattern = state.pattern, len = project.len[track][pattern] || 16;
-      var scheduled = ST.scheduledPattern(track);
+      var lane = UI.sequenceTrackView(track, song, project), { pattern, length: len, loaded } = lane;
+      var scheduled = song ? null : ST.scheduledPattern(track);
       ui.pl.classList.toggle('pattern-scheduled', scheduled != null);
-      ui.pl.title = scheduled == null ? '切换、复制或清空 ' + ST.TRACKS[track].name + ' 的 Pattern' :
-        'Studio 预约 ' + UI.PAT[scheduled] + ' · 点击可以取消';
-      if (patternOnly && ui.pattern === pattern && ui.length === len && !changedTracks?.has(track)) return;
+      ui.pl.disabled = ui.ln.disabled = !!song;
+      ui.pl.title = song ? (loaded ? '这一段使用的 Pattern' : lane.pending ? '这套 Pattern 有未写入的修改' : '尚未读取这一段的音序') :
+        scheduled == null ? '切换、复制或清空 ' + ST.TRACKS[track].name + ' 的 Pattern' :
+          'Studio 预约 ' + UI.PAT[scheduled] + ' · 点击可以取消';
+      if (patternOnly && ui.pattern === pattern && ui.length === len && ui.loaded === loaded &&
+          ui.follow === !!song && ui.pending === lane.pending && !changedTracks?.has(track)) return;
       var byStep = {};
-      if (!ST.isDrum(track)) (project.notes[track][pattern] || []).forEach(function (note) { (byStep[note.step] ||= []).push(note); });
-      if (ui.pl.textContent !== UI.PAT[pattern]) ui.pl.textContent = UI.PAT[pattern];
+      if (loaded && !ST.isDrum(track)) (project.notes[track][pattern] || []).forEach(function (note) { (byStep[note.step] ||= []).push(note); });
+      var letter = UI.PAT[pattern] ?? '—';
+      if (ui.pl.textContent !== letter) ui.pl.textContent = letter;
       ui.sb.classList.toggle('on', M.solo === track);
       ui.sb.setAttribute('aria-pressed', String(M.solo === track));
-      if (ui.ln.textContent !== String(len)) ui.ln.textContent = len;
+      var lengthLabel = len || '—';
+      if (ui.ln.textContent !== String(lengthLabel)) ui.ln.textContent = lengthLabel;
       cellEls[track].forEach(function (cell, step) {
-        paintCell(track, step, byStep[step] || []);
+        paintCell(track, step, byStep[step] || [], lane, project);
       });
-      if (ui.pattern !== pattern || ui.length !== len) {
+      if (ui.pattern !== pattern || ui.length !== len || ui.follow !== !!song) {
         ui.cells.querySelector('.step-window-rail')?.remove();
-        stepWindow.appendRail(ui.cells, track, pattern, len);
+        if (!song) stepWindow.appendRail(ui.cells, track, pattern, len);
       }
-      ui.pattern = pattern;
-      ui.length = len;
+      Object.assign(ui, { pattern, length: len, loaded, pending: lane.pending, follow: !!song });
     });
     paintTrackMutes();
     stepWindow.paint();
@@ -490,7 +533,7 @@
       (page != null ? grid.querySelector('.step-window-target[data-track="' + track + '"][data-page="' + page + '"]') : cellEls[track]?.[step])?.focus({ preventScroll: true });
     }
     if (sel) {
-      var last = UI.len(sel.t) - 1;
+      var last = UI.sequenceTrackView(sel.t, song, project).length - 1;
       if (sel.s > last || sel.anchor > last) {
         closePop();
         sel.s = Math.min(sel.s, last);
@@ -503,10 +546,10 @@
   }
   function selectCell(t, s, extend) {
     stopSequenceAudition();
-    var p = M.tracks[t].pattern;
-    var anchor = extend && sel?.t === t && sel.p === p ? sel.anchor : s;
+    var { pattern, following } = UI.sequenceTrackView(t);
+    var anchor = extend && sel?.t === t && selection() ? sel.anchor : s;
     closePop();
-    sel = { t: t, p: p, s: s, anchor: anchor };
+    sel = { t: t, p: pattern, s: s, anchor: anchor, following };
     if (playback.selection()) playback.clearRange();
   }
   var currentCell, tabStop, rangeCells = [];
@@ -552,7 +595,9 @@
     } else rangeOutline.remove();
   }
   function selection() {
-    if (!sel || M.tracks[sel.t].pattern !== sel.p) return null;
+    if (!sel) return null;
+    var lane = UI.sequenceTrackView(sel.t);
+    if (!lane.loaded || lane.pattern !== sel.p || lane.following !== !!sel.following) return null;
     return { track: sel.t, pattern: sel.p, start: Math.min(sel.anchor, sel.s), length: Math.abs(sel.anchor - sel.s) + 1 };
   }
   function stepLabel(track, pattern, step) {
@@ -571,16 +616,18 @@
       { notes: change(before.notes) }, { label: label + stepLabel(track, pattern, step) }));
   }
   function cellClick(t, s, e) {
-    var drum = ST.isDrum(t), len = UI.len(t);
+    var lane = UI.sequenceTrackView(t), following = lane.following;
+    if (!lane.loaded) return;
+    var drum = ST.isDrum(t), len = lane.length;
     if (s >= len) { UI.toast('超出 Pattern 长度（' + len + ' 格）——点行尾的数字可以改长度'); return; }
     selectCell(t, s, e.shiftKey);
-    if (drum && !e.shiftKey) {
+    if (drum && !following && !e.shiftKey) {
       var on = !UI.hasStep(t, s);
       editDrumStep(t, s, 'toggleDrumStep', { on }, on ? '点亮 ' : '移除 ');
     }
     if (sel && !inspectorPanel) setInspector('detail');
     var noteTrack = ST.isNote(t) && !ST.isDrumKit(t);
-    var quickNotes = noteTrack && e.altKey;
+    var quickNotes = noteTrack && !following && e.altKey;
     if (noteTrack && !e.shiftKey && !quickNotes) UI.pianoRoll.show(s, !UI.pianoRoll.isOpen());
     refreshSelection();
     cellEls[t][s]?.focus({ preventScroll: true });
@@ -590,6 +637,7 @@
     return content.notes ? content.notes.length > 0 : Object.keys(content.steps).length > 0 || Object.keys(content.details).length > 0;
   }
   async function editSteps(action) {
+    if (ST.songPlayback()) return;
     if (action === 'undo' || action === 'redo') { await edit.patterns[action](); return; }
     var range = selection();
     if (!range || edit.patterns.busy()) return;
@@ -615,7 +663,7 @@
         detail: '工程 ' + (project + 1) + ' 的目标格已有内容。这次操作会替换这些格子的原内容，可以在「音序」工具栏撤销。',
         action: action === 'paste' ? '粘贴并替换' : '重复并替换'
       });
-      if (!overwrite || M.project !== project || M.tracks[t].pattern !== p) return;
+      if (!overwrite || ST.songPlayback() || M.project !== project || M.tracks[t].pattern !== p) return;
     }
     var after = action === 'remove' ? before.notes ? { notes: [] } : { steps: {}, details: {} } : edit.shiftRange(source.content, start - source.start);
     var originalSelection = sel, originalFocus = document.activeElement;
@@ -665,6 +713,10 @@
   }
   function openStepMenu(t, s, event, anchor) {
     event.preventDefault();
+    if (ST.songPlayback()) {
+      cellClick(t, s, event);
+      return;
+    }
     if (s >= UI.len(t)) return;
     var range = selection();
     if (range?.track !== t || s < range.start || s >= range.start + range.length) selectCell(t, s, false);
@@ -692,7 +744,7 @@
   }
   grid.addEventListener('pointerdown', function (event) {
     var button = event.target.closest('.cell');
-    if (!button || button.classList.contains('out') || event.button !== 0 || event.pointerType !== 'mouse') return;
+    if (!button || ST.songPlayback() || button.classList.contains('out') || event.button !== 0 || event.pointerType !== 'mouse') return;
     rangeDrag = { id: event.pointerId, t: +button.dataset.track, anchor: +button.dataset.step, previous: sel, moved: false };
   });
   window.addEventListener('pointermove', function (event) {
@@ -887,6 +939,7 @@
     var control = document.activeElement.closest('#detail :is(input, select)');
     detail.innerHTML = '';
     fillDetail();
+    if (ST.songPlayback()) detail.querySelectorAll('input, select, button').forEach(function (item) { item.disabled = true; });
     if (control) {
       var label = CSS.escape(control.getAttribute('aria-label'));
       detail.querySelector('[aria-label="' + label + '"]')?.focus({ preventScroll: true });
@@ -897,7 +950,7 @@
       detail.innerHTML = '<p class="empty">选一个格子</p>';
       return;
     }
-    var t = sel.t, s = sel.s, nm = ST.TRACKS[t].name, pr = ST.project(), p = M.tracks[t].pattern;
+    var t = sel.t, s = sel.s, nm = ST.TRACKS[t].name, pr = ST.project(), p = sel.p;
     var heading = h('div', { class: 'step-heading' }), range = selection();
     var menuButton = h('button', { type: 'button', class: 'step-edit-menu', 'aria-label': '格子编辑操作', 'aria-haspopup': 'menu', title: '格子编辑操作' }, '…');
     menuButton.onclick = function (event) { openStepMenu(t, s, event, menuButton); };
@@ -957,7 +1010,7 @@
       actions.appendChild(audition);
       renderDrumLocks(t, p, s, stepDetail, true, actions);
     } else {
-      var ns = UI.synthNotes(t).filter(function (n) { return n.step === s; });
+      var ns = UI.synthNotes(t, p).filter(function (n) { return n.step === s; });
       if (!ns.length) { detail.appendChild(h('p', { class: 'empty' }, '在卷帘中添加音符。')); return; }
       var chips = h('div', { class: 'notes' });
       var selected = ns.length === 1 ? ns[0] : ns.find(function (n) { return sel.note === n.note && sel.tickOffset === (n.tickOffset || 0); });
@@ -986,6 +1039,10 @@
   }
   $('sequence').addEventListener('keydown', function (e) {
     if (!e.target.closest('#grid .cell,#detail') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    if (ST.songPlayback()) {
+      edit.useShortcut(e, function () { UI.togglePlay(); }, ['play']);
+      return;
+    }
     var target = e.target.closest('.cell');
     if (target) {
       if (target.classList.contains('out')) return;
@@ -1320,17 +1377,36 @@
       UI.run('stop');
       return;
     }
-    paintPlayhead(s);
+    var song = ST.songPlayback();
+    paintPlayhead(song ? song.step : s, song);
   });
-  function paintPlayhead(s) {
+  function paintPlayhead(s, song = null) {
     if (!cellEls.length || s >= 0 && !sequenceVisible()) return;
-    var pr = ST.project();
+    function phaseFor(track) {
+      var lane = rowEls[track];
+      if (s < 0 || !lane.loaded || song && (lane.pattern !== song.row?.patterns[track] || sequenceMuted(track))) return -1;
+      return s % lane.length;
+    }
+    var roll = UI.pianoRoll.timeline(), phase = roll ? phaseFor(roll.track) : -1;
+    if (phase >= view && !roll.editing && !rangeDrag) {
+      setStepView(stepViews.find(size => size >= rowEls[roll.track].length), false);
+      roll = UI.pianoRoll.timeline();
+    }
     for (var t = 0; t < 11; t++) {
-      var len = pr.len[t][M.tracks[t].pattern] || 16, ph = s < 0 ? -1 : s % len, row = cellEls[t];
+      var ph = phaseFor(t), row = cellEls[t];
       if (lastPh[t] === ph) continue;
       if (lastPh[t] != null && lastPh[t] >= 0 && row[lastPh[t]]) row[lastPh[t]].classList.remove('ph');
       if (ph >= 0 && row[ph]) row[ph].classList.add('ph');
       lastPh[t] = ph;
+    }
+    if (UI.pianoRoll.paintPlayhead(phase) && phase >= 0 && !roll.editing && !rangeDrag) {
+      var ruler = grid.firstElementChild, edge = ruler.firstElementChild.getBoundingClientRect().right;
+      var cell = cellEls[roll.track][phase]?.getBoundingClientRect();
+      var right = scroller.getBoundingClientRect().left + scroller.clientWidth;
+      if (cell && (cell.left < edge - 1 || cell.right + roll.stepWidth / 2 > right)) {
+        scroller.scrollLeft = Math.floor(phase / 4) * 4 * roll.stepWidth;
+        UI.syncSequenceTimeline(scroller);
+      }
     }
   }
   var frame = 0, needFull = false, needPattern = false, needBar = false;
@@ -1355,9 +1431,10 @@
     }
     if (e.type === 'change' && (e.what === 'projectRestored' || e.what === 'pattern' || e.what === 'recording' && M.recording || e.what === 'sampling' && M.sampling)) stopSequenceAudition();
     if (e.type === 'note' && e.on && M.playing && sequenceVisible() && ST.isDrum(e.track)) {
-      var step = UI.stepNow(), length = UI.len(e.track), pattern = M.tracks[e.track].pattern;
-      var hits = ST.project().drum[e.track][pattern];
-      if (step >= 0) {
+      var song = ST.songPlayback(), step = song ? song.step : UI.stepNow();
+      var { pattern, length, loaded } = UI.sequenceTrackView(e.track, song);
+      if (loaded && step >= 0 && rowEls[e.track]?.pattern === pattern) {
+        var hits = ST.project().drum[e.track][pattern];
         var position = step % length, clock = ST.clockInfo();
         var adjacent = clock.count % 6 >= 4 ? (position + 1) % length : (position + length - 1) % length;
         var hit = hits[position] != null ? position : adjacent;
@@ -1373,8 +1450,12 @@
     if (e.type === 'change' && e.what === 'playing' && !M.playing) {
       grid.querySelectorAll('.triggered').forEach(cell => cell.classList.remove('triggered'));
     }
-    if (e.type === 'change' && sel && (e.what === 'project' || e.what === 'pattern' && M.tracks[sel.t].pattern !== sel.p)) {
-      UI.clearSequenceSelection();
+    if (e.type === 'change' && ['project', 'playing', 'mode', 'scene', 'song', 'pattern'].includes(e.what)) {
+      if (ST.songPlayback() && (e.what === 'playing' || e.what === 'mode')) {
+        rangeDrag = null;
+        closePop();
+      }
+      if (sel && (e.what === 'project' || !selection())) UI.clearSequenceSelection();
     }
     if (e.type === 'ports' || e.type === 'change' && e.what === 'trackType') closePop();
     if (!sequenceVisible()) return;
@@ -1383,7 +1464,7 @@
       if (['bpm', 'swing', 'key-press', 'metronome', 'masterVolume', 'pendingScene', 'songHold', 'songPlayMode', 'launchQuantize'].includes(e.what)) return;
       if (e.track != null && e.step != null && ST.isDrum(e.track)) {
         if (cellEls[e.track]?.[e.step]) paintCell(e.track, e.step, []);
-      } else if (['pattern', 'length', 'selectedTrack', 'playing', 'recording', 'sampling', 'mode', 'panelInputMode',
+      } else if (['pattern', 'length', 'selectedTrack', 'playing', 'scene', 'recording', 'sampling', 'mode', 'panelInputMode',
         'patternCount', 'recordQuantize', 'key', 'scale'].includes(e.what)) {
         needBar = needPattern = true;
       } else if (e.track != null && (e.what === 'pendingPattern' || e.what === 'drum' || e.what === 'synth' || e.what === 'drumkit' || e.what === 'patternEdit' || e.what === 'mute')) {

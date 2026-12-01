@@ -256,13 +256,7 @@
     return wrap;
   };
   /* ---------------- playhead clock ---------------- */
-  UI.stepNow = function () {
-    if (!M.playing) return -1;
-    var c = ST.clockInfo(), now = performance.now();
-    if (ST.isDuplex() && !c.startAt) return -1;
-    if (c.last) return Math.floor(c.count / 6);
-    return Math.floor((now - c.startAt) / (15000 / (M.bpm || 120)));
-  };
+  UI.stepNow = ST.playbackStep;
   var frameFns = [];
   UI.onFrame = function (fn) { frameFns.push(fn); };
   (function loop() {
@@ -288,8 +282,30 @@
   projSel.onchange = function () { UI.run('switchProject', { project: +projSel.value }); UI.say('按住 ' + UI.K('PROJECT↑') + '，再按方键 ' + UI.K(String(+projSel.value + 1))); };
   $('tBpm').onchange = function () { UI.run('setBpm', { bpm: +$('tBpm').value }); UI.say(UI.K('BPM+') + ' / ' + UI.K('BPM−') + '；按住其中一个再转 ' + UI.K('ALL') + ' 是连续调'); };
   $('tSwing').onchange = function () { UI.run('setSwing', { swing: +$('tSwing').value }); UI.say('按 ' + UI.K('SWING') + '，或按住它转 ' + UI.K('ALL') + '；按住 ' + UI.K('DELETE') + ' 再按 ' + UI.K('SWING') + ' 归零'); };
+  async function playProject(project) {
+    var inEditor = $('tab-seq').classList.contains('on'), inSequence = inEditor && !$('sequence').hidden;
+    var range = inSequence && UI.sequencePlaybackSelection();
+    if (range) return UI.playSequenceSelection(range);
+
+    var target = inEditor && !inSequence ? UI.arrangementPlaybackTarget() : { scene: 0, loop: false };
+    if (!target) return;
+    var song = ST.project().song;
+    if (song == null) {
+      var live = await UI.run('readSong');
+      if (!live || live.project !== project || M.project !== project) return;
+      song = live.song;
+    }
+    if (!song.length) return inSequence ? UI.playCurrentPatterns() : UI.run('playPattern');
+
+    var scene = song[target.scene] ? target.scene : 0;
+    var result = await UI.run('playSong', { scene: scene, loop: target.loop });
+    if (result?.playing && target.range) {
+      UI.toast(target.loop ? '真机循环第 ' + (scene + 1) + ' 段' : '真机从第 ' + (scene + 1) + ' 段开头顺播');
+    }
+    return result;
+  }
   var startingPlayback = false, webPlaybackProject = null;
-  UI.togglePlay = async function () {
+  UI.togglePlay = async function ({ useDeviceMode = false } = {}) {
     if (UI.isSequenceAuditioning?.()) { UI.stopSequenceAudition(); return; }
     if (startingPlayback) return;
     if (M.playing) { await UI.run('stop'); return; }
@@ -302,8 +318,7 @@
     var project = M.project;
     try {
       UI.lessonAudio?.stop();
-      var inEditor = $('tab-seq').classList.contains('on'), inSequence = inEditor && $('arrangement').hidden;
-      var result = inSequence ? await UI.playSequence() : inEditor ? await UI.playArrangement() : await UI.run('play');
+      var result = useDeviceMode ? await UI.run('play') : await playProject(project);
       if (result?.playing && M.project === project && M.playing) {
         webPlaybackProject = project;
         if (document.hidden) await UI.run('stop');
@@ -380,7 +395,8 @@
     var label = playing ? '停止播放' : selected ? '试听 ' + track +
       (selected.end === selected.start + 1 ? '第 ' + selected.end + ' 格' :
         '第 ' + (selected.start + 1) + '–' + selected.end + ' 格') : '播放';
-    play.title = label + '（空格）';
+    var hint = !playing && !selected && ST.project().song?.length ? '播放编排' : label;
+    play.title = hint + '（空格）';
     play.setAttribute('aria-label', label);
     if (play.classList.contains('on') !== playing) {
       play.classList.toggle('on', playing);

@@ -31,12 +31,13 @@
     });
     for (var index = visible; index < nodes.length; index++) nodes[index].remove();
     var present = notes.some(isSelected);
-    buttons.copy.disabled = buttons.duplicate.disabled = buttons.remove.disabled = !present;
-    buttons.paste.disabled = !clipboard;
-    buttons.batch.disabled = notes.filter(function (note) { return note.step < len && isSelected(note); }).length < 2;
+    var following = !!ST.songPlayback();
+    buttons.copy.disabled = buttons.duplicate.disabled = buttons.remove.disabled = following || !present;
+    buttons.paste.disabled = following || !clipboard;
+    buttons.batch.disabled = following || notes.filter(function (note) { return note.step < len && isSelected(note); }).length < 2;
   }
   async function editNotes(action) {
-    if (edit.patterns.busy()) return;
+    if (ST.songPlayback() || edit.patterns.busy()) return;
     if (action === 'undo' || action === 'redo') { await edit.patterns[action](); render(); return; }
     if (drag || !loaded()) return;
     var notes = UI.synthNotes(track), chosen = notes.filter(isSelected), len = UI.len(track);
@@ -104,7 +105,7 @@
     dialog.onclose = function () { dialog.remove(); };
     form.onsubmit = async function (event) {
       event.preventDefault();
-      if (M.project !== project || M.tracks[t].pattern !== p) {
+      if (ST.songPlayback() || M.project !== project || M.tracks[t].pattern !== p) {
         status.textContent = '轨道或 Pattern 已变更，请重新选择';
         return;
       }
@@ -148,7 +149,7 @@
     velocity.focus();
   }
   function noteMenu(event) {
-    if (edit.patterns.busy()) { event.preventDefault(); return; }
+    if (ST.songPlayback() || edit.patterns.busy()) { event.preventDefault(); return; }
     var notes = UI.synthNotes(track), note = notes[event.target.closest('.prn')?.dataset.noteIndex];
     if (event.type === 'contextmenu') {
       if (note) {
@@ -168,35 +169,45 @@
     edit.openMenu(event, origin, commands, function () { grid.focus({ preventScroll: true }); });
   }
   function render() {
-    if (box.hidden || drag || !box.clientWidth) return;
+    if (box.hidden || !box.clientWidth) return;
+    var song = ST.songPlayback();
+    if (drag) {
+      if (song) cancelDrag();
+      return;
+    }
     var focus = UI.sequenceEditTrack();
     if (ST.isNote(focus)) track = focus;
     else if (!ST.isNote(track)) track = 7;
-    var p = M.tracks[track].pattern, len = UI.len(track), notes = UI.synthNotes(track);
+    var lane = UI.sequenceTrackView(track, song), p = lane.pattern, len = lane.length;
+    var notes = lane.loaded ? UI.synthNotes(track, p) : [];
     var matrixStyle = getComputedStyle(matrix), currentStep = matrix.querySelector('.count').getBoundingClientRect().width;
     var keyGap = parseFloat(matrixStyle.getPropertyValue('--key-gap'));
     var keyWidth = parseFloat(matrixStyle.getPropertyValue('--track-width'));
     var columns = Math.max(len, Number(matrixStyle.getPropertyValue('--steps')));
-    var nextContext = [M.project, track, p].join(':');
+    var nextContext = [M.project, track, p, !!song].join(':');
     var nextLayout = [nextContext, columns, len, M.scale, M.key, keyWidth, currentStep, box.clientWidth].join(':');
     var newContext = nextContext !== context, jump = requestedAnchor != null;
     if (newContext) { selected = []; anchor = 0; context = nextContext; }
-    if (jump) { anchor = Math.min(requestedAnchor, len - 1); requestedAnchor = null; }
-    if (nextLayout === layout && jump) body.scrollLeft = Math.max(0, (anchor - 2) * sw);
+    if (jump) { anchor = clip(requestedAnchor, 0, Math.max(0, len - 1)); requestedAnchor = null; }
+    if (nextLayout === layout && jump) {
+      body.scrollLeft = Math.max(0, (anchor - 2) * sw);
+      UI.syncSequenceTimeline(body);
+    }
     if (nextLayout === layout) { paint(notes, len); return; }
     layout = nextLayout;
-    var viewedStep = body ? body.scrollLeft / sw : 0, viewedPitch = body ? body.scrollTop : 0;
+    var viewedPitch = body ? body.scrollTop : 0;
     sw = currentStep + keyGap;
     var timelineWidth = columns * sw - keyGap;
     box.innerHTML = '';
     var head = h('div', { class: 'prhd' });
     var info = h('div', { class: 'prcontext' });
-    info.appendChild(h('strong', { class: 'prtitle' }, ST.TRACKS[track].name + ' · ' + UI.PAT[p]));
+    info.appendChild(h('strong', { class: 'prtitle' }, ST.TRACKS[track].name + ' · ' + (UI.PAT[p] ?? '—')));
     info.appendChild(h('span', { class: 'prinfo' }, ST.NOTE_NAMES[M.key] + ' ' + ST.SCALES[M.scale]));
     head.appendChild(info);
     var tools = h('div', { class: 'prtools' }); buttons = {};
     Object.entries(edit.bindings).forEach(function ([key, binding]) {
       var b = h('button', { type: 'button', class: 'btn ghost', title: binding[1] }, key === 'paste' ? '粘贴' : binding[0]);
+      b.disabled = !!song;
       b.onclick = function () { editNotes(key); };
       buttons[key] = b; tools.appendChild(b);
     });
@@ -238,6 +249,7 @@
       var name = ST.noteName(note);
       var key = h('button', { type: 'button', tabindex: '-1', 'aria-label': name, title: name,
         class: (black ? 'blk' : '') + (pc === 0 ? ' c' : '') }, pc === 0 ? name : '');
+      key.disabled = !!song;
       key.onclick = function () { ST.preview({ track: track, note: note, ms: 250 }); };
       keys.appendChild(key);
       grid.appendChild(h('div', { class: 'prrow' + (black ? ' blk' : '') + (scale.includes(relative) ? ' ins' : '') + (relative === 0 ? ' root' : '') }));
@@ -261,10 +273,17 @@
     box.appendChild(shortcuts);
     var center = notes.length ? notes.reduce(function (sum, note) { return sum + note.note; }, 0) / notes.length : UI.lastNote;
     body.scrollTop = newContext ? Math.max(0, (HIGH - center) * RH - 135) : viewedPitch;
-    body.scrollLeft = Math.max(0, (jump ? anchor - 2 : newContext ? 0 : viewedStep) * sw);
+    body.scrollLeft = jump ? Math.max(0, (anchor - 2) * sw) : UI.sequenceTimelineOffset();
+    var horizontalOffset = body.scrollLeft;
+    body.addEventListener('scroll', function (event) {
+      var viewport = event.currentTarget;
+      if (viewport.scrollLeft === horizontalOffset) return;
+      horizontalOffset = viewport.scrollLeft;
+      UI.syncSequenceTimeline(viewport);
+    }, { passive: true });
     paint(notes, len);
     grid.onpointerdown = function (e) {
-      if (e.button !== 0 || edit.patterns.busy() || !loaded()) return;
+      if (e.button !== 0 || ST.songPlayback() || edit.patterns.busy() || !loaded()) return;
       var r = grid.getBoundingClientRect(), el = e.target.closest('.prn');
       var step = Math.floor((e.clientX - r.left) / sw), pitch = HIGH - Math.floor((e.clientY - r.top) / RH);
       if (!el && (step >= len || pitch < LOW || pitch > HIGH)) return;
@@ -339,7 +358,7 @@
     grid.onpointerup = function (e) {
       if (!drag || drag.id !== e.pointerId) return;
       var d = drag;
-      if (M.project !== d.project || M.tracks[d.track].pattern !== d.pattern) { cancelDrag(); return; }
+      if (ST.songPlayback() || M.project !== d.project || M.tracks[d.track].pattern !== d.pattern) { cancelDrag(); return; }
       drag = null;
       if (d.mode === 'lasso') { d.lasso.remove(); return; }
       var changed = d.mode === 'new' || d.copied || selected.some(function (note, i) {
@@ -362,6 +381,7 @@
     };
     grid.onpointercancel = grid.onlostpointercapture = cancelDrag;
     grid.oncontextmenu = noteMenu;
+    if (jump) UI.syncSequenceTimeline(body);
   }
   function cancelDrag() {
     if (!drag) return;
@@ -371,6 +391,10 @@
   }
   box.addEventListener('keydown', function (e) {
     if (e.target !== grid) return;
+    if (ST.songPlayback()) {
+      edit.useShortcut(e, function () { UI.togglePlay(); }, ['play']);
+      return;
+    }
     if (edit.useShortcut(e, function (action) {
       if (action === 'play') UI.togglePlay();
       else if (action === 'menu') noteMenu(e);
@@ -382,20 +406,23 @@
     }
     if (e.key.startsWith('Arrow') || e.key === 'Escape') e.stopPropagation();
   });
-  UI.onFrame(function (step) {
-    if (box.hidden || !playhead) return;
-    var next = step < 0 ? '' : (step % UI.len(track)) * sw + 'px';
-    if (next !== playhead.style.left || !next && playhead.style.display !== 'none') {
-      playhead.style.display = next ? 'block' : 'none'; playhead.style.left = next;
-    }
-  });
   UI.pianoRoll = {
+    timeline: function () { return !box.hidden && body ? { scroller: body, track, stepWidth: sw, editing: !!drag } : null; },
+    paintPlayhead: function (step) {
+      if (box.hidden || !playhead) return false;
+      var left = step < 0 ? '' : step * sw + 'px';
+      if (left === playhead.style.left) return false;
+      playhead.style.left = left;
+      playhead.style.display = left ? 'block' : 'none';
+      return true;
+    },
     render: render,
     show: function (step, reveal) {
       if (step != null) requestedAnchor = step;
       box.hidden = false;
       UI.$('pianoToggle').setAttribute('aria-expanded', 'true');
       render();
+      if (step == null && body) body.scrollLeft = UI.sequenceTimelineOffset();
       if (reveal && box.getBoundingClientRect().top > window.innerHeight - 150) box.scrollIntoView({ block: 'nearest' });
     },
     hide: function () { box.hidden = true; UI.$('pianoToggle').setAttribute('aria-expanded', 'false'); cancelDrag(); },

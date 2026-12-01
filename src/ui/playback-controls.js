@@ -84,7 +84,7 @@
       root.hidden = !visible() || !tracks && !selected;
       clear.hidden = !selected && !cellSelection?.();
       if (repeat) {
-        repeat.hidden = !patternLoop && (!selected || !canLoop(selected));
+        repeat.hidden = patternLoop ? !patternLoop() : !selected || !canLoop(selected);
         repeat.disabled = M.playing;
         repeat.setAttribute('aria-pressed', String(loop));
       }

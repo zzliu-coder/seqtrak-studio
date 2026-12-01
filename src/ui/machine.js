@@ -348,7 +348,7 @@
     var last = Math.min((page + 1) * 16, confirmed?.length ?? UI.len(M.selectedTrack));
     UI.act('第 ' + (page + 1) + ' / ' + pages + ' 页 · 第 ' + (page * 16 + 1) + '–' + last + ' 格', ['hw-PAGE']);
   });
-  var playButton = on('hw-PLAY', function () { UI.togglePlay(); });
+  var playButton = on('hw-PLAY', function () { UI.togglePlay({ useDeviceMode: true }); });
 
   /* track knobs */
   function mixTurn(track, delta) {
@@ -530,8 +530,7 @@
     UI.act('连接真机后可用 RECORD 实时录音。离线逐格练习可按住 Shift 点 PAGE，再点合成器轨旋钮。', ['hw-REC', 'hw-PAGE']);
   });
   var keyEls = [];
-  function paintPlayingKeys() {
-    var lights = panel.soundingKeys();
+  function paintPlayingKeys(lights = panel.soundingKeys()) {
     keyEls.forEach(function (key, i) { key.classList.toggle('sounding', !!lights[i]); });
   }
   function keyNote(q) { return panel.keyPitches()[q]; }
@@ -801,8 +800,8 @@
         title += ' · Pattern ' + (knob.pattern == null ? '待读取' : UI.PAT[knob.pattern]);
         if (knob.focused) title += ' · 当前选中的轨道';
       }
-      if (knob.companion) title += ST.isDrum(i) ? ' · 上次确认的鼓轨' : ' · 上次确认的合成器';
-      if (knob.unknown) title += ' · 琴键对应轨道待确认。停播时短按真机上亮着的 SYNTH 旋钮，再短按原来的鼓轨旋钮';
+      if (knob.companion) title += i < 7 ? ' · 上次确认的鼓区轨道' : ' · 上次确认的琴键轨道';
+      if (knob.unknown) title += ' · 琴键对应轨道待确认。可短按真机上亮着的旋钮确认';
       if (knob.pending != null) title += ' · 已预约 ' + UI.PAT[knob.pending];
       k.setAttribute('aria-label', title);
       k.querySelector('title').textContent = title;
@@ -847,7 +846,7 @@
       b.classList.toggle('kit-muted', muted);
       b.querySelector('title').textContent = '琴键 ' + (q + 1) + ' · ' + keySoundLabel(t, q, notes[q]) + (muted ? ' · 已静音' : '');
     });
-    paintPlayingKeys();
+    paintPlayingKeys(state.keys);
     var recordKey = G('hw-REC');
     recordKey.classList.toggle('on', M.recording);
     recordKey.querySelector('title').textContent = M.recording ? 'RECORD · 正在录音' : 'RECORD · 实时录音';

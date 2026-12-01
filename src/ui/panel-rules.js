@@ -10,20 +10,21 @@
     const readback = online ? ST.panelReadback() : null;
     const mode = online ? readback.mode : M.mode;
     const focus = online ? readback.track : M.selectedTrack;
-    const synth = focus != null && (focus === 7 || focus === 8);
+    const synth = focus != null && focus >= 7;
     const drum = focus != null && ST.isDrum(focus);
+    const keysTrack = drum ? readback?.selection.synth : focus;
     const pairedMode = mode === 0 || mode === 2;
     return {
       online, readback, mode, focus, solo: online ? readback.solo : M.solo,
-      companion: pairedMode ? drum ? M.panelSynthTrack : synth ? M.panelDrumTrack : null : null,
-      companionUnknown: pairedMode && drum && online && M.panelSynthTrack == null,
+      companion: pairedMode ? drum ? keysTrack : synth ? readback?.selection.drum : null : null,
+      companionUnknown: pairedMode && drum && online && keysTrack == null,
       keyboard: mode === 0 && M.panelInputMode === 'keyboard',
-      keysTrack: drum ? M.panelSynthTrack : focus
+      keysTrack
     };
   }
 
-  function stepLamp(t, s, notesAtStep) {
-    var p = M.tracks[t].pattern, project = ST.project();
+  function stepLamp(t, s, notesAtStep, p = M.tracks[t].pattern) {
+    var project = ST.project();
     if (ST.isDrumKit(t)) {
       var focusedNote = ST.DRUMKIT_NOTES[M.tracks[t].drumKitKey];
       var notes = notesAtStep || project.notes[t][p] || [];
@@ -44,7 +45,7 @@
   }
 
   const patternColor = pattern => pattern < 3 ? 'yellow' : 'cyan';
-  function knobLamps(state, track, { pattern, unknown, pending, muted } = {}) {
+  function knobLamps(state, track, { pattern, pending, muted } = {}) {
     const { mode, focus, companion, solo } = state;
     const level = mode === 1 ? ST.mixer.value(track) : null;
     return [0, 1, 2].map(i => {
@@ -52,7 +53,7 @@
       if (mode === 1) return { color: level != null && level > (2 - i) * 127 / 3 ? 'yellow' : '' };
       if (mode === 3 && track == null) return { color: 'green' };
       if (pending != null && i === pending % 3) return { color: patternColor(pending), blink: 'pending' };
-      if (!unknown && pattern != null && pattern % 3 === i) {
+      if (pattern != null && pattern % 3 === i) {
         if (track != null && track === focus) {
           return { color: patternColor(pattern), blink: mode === 0 || mode === 2 ? 'focused' : '' };
         }
@@ -71,8 +72,7 @@
     return UI.scaleNotes(7, 60 + octave * 12);
   }
 
-  function soundingKeys() {
-    const { mode, keysTrack, readback } = selection();
+  function soundingKeys({ mode, keysTrack, readback } = selection()) {
     if (!M.playing || (mode !== 0 && mode !== 2) || keysTrack == null) return [];
     if (readback && keysTrack !== 10 && !ST.isDrumKit(keysTrack)) {
       const { key, scale, octaves } = readback;
@@ -107,13 +107,13 @@
     const patterns = online ? readback.patterns : M.tracks.map(lane => lane.pattern);
     const knobs = M.tracks.map((lane, i) => {
       const pattern = patterns[i];
-      const unknown = companionUnknown && (i === 7 || i === 8);
+      const unknown = companionUnknown && i >= 7;
       const muted = online ? readback.mutes[i] : lane.muted;
       const pending = lane.pendingPattern;
       return {
         pattern, unknown, focused: i === focus, companion: i === companion, pending,
         muted: !!muted || state.solo >= 0 && state.solo !== i,
-        lamps: knobLamps(state, i, { pattern, unknown, pending, muted })
+        lamps: knobLamps(state, i, { pattern, pending, muted })
       };
     });
     const common = knobs.every(knob => knob.pattern === patterns[0]) ? patterns[0] : undefined;
@@ -133,7 +133,7 @@
       };
     });
     return {
-      mode, song, keyboard, track, page, pages, knobs, pads, all: knobLamps(state, null, { pattern: common }),
+      mode, song, keyboard, track, page, pages, knobs, pads, keys: soundingKeys(state), all: knobLamps(state, null, { pattern: common }),
       stepInput: mode === 0 && ST.isNote(track) && M.panelInputMode === 'step',
       playhead: positioned && mode === 0 && !keyboard ? { page, length } : null
     };

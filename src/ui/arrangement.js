@@ -256,9 +256,10 @@
       launch.disabled = working || !!M.busy;
       if (document.activeElement !== launch) launch.value = M.launchQuantize ?? '';
     }
+    var playingScene = ST.songPlayback()?.scene;
     columns.forEach(function ({ node, handle }, index) {
       var live = !preview && !draft?.rows, lamp = live ? UI.panelRules.sceneLamp(index) : '';
-      node.classList.toggle('playing-scene', live && M.playing && M.mode === 2 && M.scene === index);
+      node.classList.toggle('playing-scene', live && playingScene === index);
       if (handle.dataset.lamp !== lamp) handle.dataset.lamp = lamp;
       handle.title = lamp === 'scene-pending' ? (M.sceneLoop ? '到下一个预约点后切入' : '等当前段播完后切入') :
         handle.draggable ? '拖动调整顺序 · 点击选择整段' : '点击选择整段';
@@ -268,7 +269,7 @@
     var score = ST.project();
     var start = 0;
     songParts = rows.map(function (row) {
-      var length = row.length || Math.max(...row.patterns.map(function (pattern, track) { return score.len[track][pattern] || 16; }));
+      var length = ST.sceneLength(row, score);
       var part = { start: start, length: length };
       start += length;
       return part;
@@ -670,18 +671,15 @@
     else if (e.what === 'playing' || e.what === 'recording' || e.what === 'sampling') render();
     else if (['song', 'scene', 'pendingScene', 'sceneLoop', 'songPlayMode', 'songHold', 'playing', 'recording', 'launchQuantize', 'mode'].includes(e.what)) paintStatus();
   });
-  UI.playArrangement = async function () {
-    if (preview || drafts[M.project]?.rows || !ST.project().song?.length) {
+  UI.arrangementPlaybackTarget = function () {
+    if (preview || drafts[M.project]?.rows) {
       UI.toast('先读取或应用真机编排后再播放');
-      return;
+      return null;
     }
     var range = songPlayback.selection();
-    if (!range) return UI.run('playSong', { scene: current, loop: !!loopSelectedScene });
-    var scene = sceneAt(range.start), last = sceneAt(range.end - 1);
-    var loop = scene === last && songPlayback.loopEnabled();
-    var result = await UI.run('playSong', { scene: scene, loop: loop });
-    if (result?.playing) UI.toast(loop ? '真机循环第 ' + (scene + 1) + ' 段' : '真机从第 ' + (scene + 1) + ' 段开头顺播');
-    return result;
+    if (!range) return { scene: current, loop: !!loopSelectedScene };
+    var scene = sceneAt(range.start);
+    return { scene: scene, loop: scene === sceneAt(range.end - 1) && songPlayback.loopEnabled(), range: range };
   };
   UI.arrangementRows = scenes;
   UI.previewArrangement = showPreview;

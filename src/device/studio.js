@@ -75,7 +75,7 @@
   var model = {
     deviceSettings: {}, midiOutputValues: {},
     midiConnected: false, deviceName: '', osVersion: null, batteryPercent: null,
-    playing: false, transportKnown: false, stepPage: 0, panelInputMode: null, synthPadHeld: false, bpm: 120, swing: 0, project: 0, selectedTrack: 0, panelSynthTrack: null, panelDrumTrack: null, solo: -1,
+    playing: false, transportKnown: false, stepPage: 0, panelInputMode: null, synthPadHeld: false, bpm: 120, swing: 0, project: 0, selectedTrack: 0, solo: -1,
     masterVolume: null, metronome: null, scale: 0, key: 0, masterFx: true, masterFxConfirmed: false, masterFxPage: null, recording: false, recordPending: false, sampling: false, recordQuantize: null,
     samplerKey: 0, samplerSounds: [], tracks: [], projects: {}, busy: null, lastSync: null, mode: 0, scene: 0, pendingScene: null, sceneLoop: false, songPlayMode: null, songHold: false, launchQuantize: null, patternCount: null
   };
@@ -141,19 +141,31 @@
   /* ---------------- MIDI I/O ---------------- */
   var projectKnown = false, drumClipboard = null, synthPadNeedsRead = false;
   const PANEL_MODE = [1, 0x10, 0x17], PANEL_TRACK = [1, 0x10, 0x27];
-  const newPanelReadback = () => ({ patterns: [], mutes: [], octaves: [], contents: new Set() });
-  let panelReadback = newPanelReadback();
-  const panelTrackGroups = { panelDrumTrack: 'drum', panelSynthTrack: 'synth' };
+  const panelGroup = track => track < 7 ? 'drum' : 'synth';
   let panelPorts = '';
-  function rememberPanelTrack(field, track) {
-    if (model[field] === track) return;
-    model[field] = track;
+  function panelSelectionKey(project) { return 'seqtrak-panel-selection:' + panelPorts + ':' + project; }
+  function newPanelReadback(project) {
+    const selection = { drum: null, synth: null };
+    if (panelPorts && project != null) {
+      try {
+        const stored = JSON.parse(localStorage.getItem(panelSelectionKey(project)));
+        for (const group of Object.keys(selection)) {
+          const legacy = stored == null ? localStorage.getItem('seqtrak-panel-' + group + ':' + panelPorts) : null;
+          const track = legacy?.startsWith(project + ':') ? Number(legacy.split(':')[1]) : stored?.[group];
+          if (Number.isInteger(track) && track >= 0 && track < TRACKS.length && panelGroup(track) === group) selection[group] = track;
+        }
+      } catch (_) { /* The panel can still learn the current selection from MIDI. */ }
+    }
+    return { selection, patterns: [], mutes: [], octaves: [], contents: new Set() };
+  }
+  let panelReadback = newPanelReadback();
+  function confirmPanelTrack(track) {
+    const { selection } = panelReadback, group = panelGroup(track);
+    if (selection[group] === track) return;
+    selection[group] = track;
     if (!panelPorts || !projectKnown) return;
-    const key = 'seqtrak-panel-' + panelTrackGroups[field] + ':' + panelPorts;
-    try {
-      if (track == null) localStorage.removeItem(key);
-      else localStorage.setItem(key, model.project + ':' + track);
-    } catch (_) { /* The current connection still tracks the lamp. */ }
+    try { localStorage.setItem(panelSelectionKey(model.project), JSON.stringify(selection)); }
+    catch (_) { /* The current connection still has the last confirmed selections. */ }
   }
   function trackPageAddress(track = panelReadback.track ?? model.selectedTrack) {
     return [1, 0x10 + track, 0x36];
@@ -181,12 +193,12 @@
       transfer.cancelPending(ports.inId && ports.outId ? 'MIDI 端口已更换，传输中断' : 'MIDI 已断开，传输中断');
       panelReadback = newPanelReadback();
       model.mode = 0; model.osVersion = null; model.batteryPercent = null; model.panelInputMode = null; model.patternCount = null;
-      model.panelSynthTrack = model.panelDrumTrack = null;
       clearPendingPatterns();
       model.masterFxConfirmed = false; model.masterFxPage = null; sendFxPages = [null, null];
       model.tracks.forEach(function (track) { track.fxPage = track.soundPage = null; delete track.cc[5]; });
       model.playing = model.recording = model.sampling = model.recordPending = model.transportKnown = false;
-      model.stepPage = clock.count = clock.last = clock.startAt = 0;
+      model.stepPage = 0;
+      resetPlaybackClock(0);
       model.deviceSettings = {};
       model.midiOutputValues = {};
       model.samplerSounds = [];
@@ -563,7 +575,21 @@
   }
 
   /* ---------------- incoming ---------------- */
-  var clock = { count: 0, last: 0, startAt: 0 };
+  var clock = { count: 0, last: 0, startAt: 0, sceneStart: null };
+  function playbackStep(allowUnanchored = false) {
+    if (!model.playing || !allowUnanchored && midi.isDuplex() && !clock.startAt) return -1;
+    if (clock.last) return Math.floor(clock.count / 6);
+    if (!clock.startAt) return -1;
+    return Math.floor((performance.now() - clock.startAt) / (15000 / (model.bpm || 120)));
+  }
+  function resetPlaybackClock(startAt) {
+    clock.count = clock.last = 0;
+    clock.startAt = startAt;
+    clock.sceneStart = startAt ? 0 : null;
+  }
+  function sceneLength(row, project = P()) {
+    return row.length || Math.max(...row.patterns.map(function (pattern, track) { return project.len[track][pattern] || 16; }));
+  }
   var songSceneTimer;
   function watchSongScene() {
     clearTimeout(songSceneTimer);
@@ -611,7 +637,7 @@
     if (s === 0xFA || s === 0xFB) {
       clearPendingPatterns();
       setPlaying(true, true);
-      if (s === 0xFB) clock.startAt = 0;
+      if (s === 0xFB) resetPlaybackClock(0);
       return;
     }
     if (s === 0xFC) { setPlaying(false); return; }
@@ -662,11 +688,8 @@
     var known = model.transportKnown, changedPlaying = model.playing !== v;
     model.transportKnown = true;
     model.playing = v;
-    if (!v) { model.pendingScene = null; clearPendingPatterns(); }
-    if (v && (changedPlaying || start)) {
-      clock.count = clock.last = 0;
-      clock.startAt = start || known ? performance.now() : 0;
-    }
+    if (!v) { model.pendingScene = null; clock.sceneStart = null; clearPendingPatterns(); }
+    if (v && (changedPlaying || start)) resetPlaybackClock(start || known ? performance.now() : 0);
     if (changedPlaying || !known) {
       watchSongScene();
       changed('playing', { src: 'machine' });
@@ -728,20 +751,8 @@
         case 0x15:
           if (projectKnown && model.project !== v0) requestAll();
           if (!projectKnown || model.project !== v0) {
-            if (projectKnown) {
-              rememberPanelTrack('panelSynthTrack', null);
-              rememberPanelTrack('panelDrumTrack', null);
-            } else if (panelPorts) {
-              try {
-                for (const [field, kind] of Object.entries(panelTrackGroups)) {
-                  const saved = localStorage.getItem('seqtrak-panel-' + kind + ':' + panelPorts);
-                  if (saved?.slice(0, -1) !== v0 + ':') continue;
-                  const track = Number(saved.at(-1));
-                  if (kind === 'synth' ? track === 7 || track === 8 : track >= 0 && track < 7) model[field] = track;
-                }
-              } catch (_) { /* No previous selection is available. */ }
-            }
-            panelReadback = newPanelReadback();
+            panelReadback = newPanelReadback(v0 & 7);
+            clock.sceneStart = null;
             clearPendingPatterns();
             projectKnown = true;
             model.project = v0 & 7;
@@ -768,7 +779,7 @@
           if (v.length === 1 && (panelReadback.mode !== v0 || model.mode !== v0)) {
             var returningToSequence = panelReadback.mode != null && v0 === 0;
             panelReadback.mode = v0;
-            if (v0 !== 2) panelReadback.scene = undefined;
+            if (v0 !== 2) { panelReadback.scene = undefined; clock.sceneStart = null; }
             model.mode = v0;
             if (v0 !== 0) { model.panelInputMode = null; clearPendingPatterns(); }
             if (returningToSequence) { panelReadback.page = null; req(trackPageAddress()); }
@@ -790,8 +801,7 @@
         case 0x27:
           if (v.length === 1 && v0 < TRACKS.length) {
             if (panelReadback.track !== v0 || model.selectedTrack !== v0) ev = 'selectedTrack';
-            if (isDrum(v0)) rememberPanelTrack('panelDrumTrack', v0);
-            else rememberPanelTrack('panelSynthTrack', v0 === 7 || v0 === 8 ? v0 : null);
+            confirmPanelTrack(v0);
             if (panelReadback.track !== v0) {
               panelReadback.track = v0;
               panelReadback.page = null;
@@ -848,7 +858,17 @@
     } else if (a[0] === 0x71 && v.length) {
       var scenes = P().song;
       if (a[1] === 0x10 && a[2] === 4 && v.length === 1 && v0 < 16) {
-        if (panelReadback.scene !== v0) ev = 'scene';
+        if (panelReadback.scene !== v0) {
+          if (model.playing && model.mode === 2 && panelReadback.scene != null) {
+            var step = playbackStep(true), previous = scenes?.[panelReadback.scene];
+            var elapsed = clock.sceneStart == null ? -1 : step - clock.sceneStart;
+            var length = previous && sceneLength(previous);
+            // In Song mode the launch is on a section boundary, even if the reply arrives later.
+            clock.sceneStart = !model.sceneLoop && length && elapsed >= length ?
+              clock.sceneStart + Math.floor(elapsed / length) * length : step >= 0 ? step : null;
+          }
+          ev = 'scene';
+        }
         panelReadback.scene = v0;
         if (model.scene !== v0 || model.pendingScene === v0) {
           if (scenes) sceneBeforeAdd = v0 >= scenes.length ? scenes[model.scene] || sceneBeforeAdd : null;
@@ -1614,7 +1634,7 @@
       (!removed.length || before.notes.filter(note => samePosition(note, removed[0])).length === 1) &&
       (!added.length || after.notes.filter(note => samePosition(note, added[0])).length === 1);
     if (!panel.contents.has(key)) throw new Error('请停播并先从机器读取这套 Pattern');
-    if (pending[project].has(key) || rangeDrafts[project].has(key)) throw new Error('请先处理这套 Pattern 尚未写入的旧修改');
+    if (ST.hasPendingPatternEdits(track, pattern, project)) throw new Error('请先处理这套 Pattern 尚未写入的旧修改');
     if (curPat(track) !== pattern || model.tracks[track].pendingPattern != null || model.pendingScene != null ||
         model.playing && (model.mode !== 0 || drums?.length !== 1 && !singleNote)) return null;
     if (!drums?.length && !singleNote) return null;
@@ -1794,12 +1814,17 @@
     },
     isConnected: midi.isConnected, isDuplex: midi.isDuplex, stepWindow: stepWindow,
     panelReadback: function () {
-      const { mode, track, scene, patterns, mutes, solo, octaves, key, scale } = panelReadback;
-      return { mode, track, scene, solo, key, scale, patterns: patterns.slice(), mutes: mutes.slice(), octaves: octaves.slice() };
+      const { mode, track, scene, patterns, mutes, solo, octaves, key, scale, selection } = panelReadback;
+      return { mode, track, scene, solo, key, scale, selection: { ...selection },
+        patterns: patterns.slice(), mutes: mutes.slice(), octaves: octaves.slice() };
     },
     hasPatternContent: function (track, pattern) {
       const key = track + ':' + pattern;
       return panelReadback.contents.has(key) && !pending[model.project].has(key);
+    },
+    hasPendingPatternEdits: function (track, pattern, project = model.project) {
+      const key = track + ':' + pattern;
+      return pending[project].has(key) || rangeDrafts[project].has(key);
     },
     midiInputPort: midiInputPort, midiOutput: midiOutput,
     hasCurrentProject: function () { return projectKnown; },
@@ -1853,7 +1878,7 @@
         })
       };
     },
-    play: function (args) { if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再播放'); model.playing = true; clock.count = clock.last = 0; clock.startAt = performance.now(); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [1]); return { playing: true }; },
+    play: function (args) { if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再播放'); model.playing = true; resetPlaybackClock(performance.now()); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [1]); return { playing: true }; },
     stop: function (args) { model.playing = false; model.pendingScene = null; clearPendingPatterns(); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [0]); return { playing: false }; },
     setBpm: function (args) {
       var online = sendProjectEdit(args);
@@ -3377,24 +3402,41 @@
         if (sampler && before.bank * 128 + before.program >= 1480) throw new Error('这个琴键上有机身临时采样。请选一个其他琴键来试听');
         var frames = await readSoundBuffer(track);
         var mix = [10, 7].map(control => trackParameterAddress(track, control));
-        var [pan, volume] = await Promise.all(mix.map(readTrackParameter));
+        var muteAddress = [0x30, 0x50 + track, 0x29], soloAddress = [0x30, 0x40, 0x68];
+        var [pan, volume, mute, solo, keyMutes] = await Promise.all(
+          [...mix, muteAddress, soloAddress, ...(sampler ? [SAMPLER_MUTE] : [])].map(readTrackParameter));
+        var controls = [];
+        if (mute) controls.push({ address: muteAddress, before: mute, value: 0 });
+        if (solo && solo !== track + 1) controls.push({ address: soloAddress, before: solo, value: 0 });
+        if (sampler && (keyMutes & (1 << channel))) {
+          controls.push({ address: SAMPLER_MUTE, before: keyMutes, value: keyMutes & ~(1 << channel) });
+        }
         requireStoppedProject(project);
         if (panel !== panelReadback) throw new Error('真机连接已切换');
+        var changedControls = [];
         try {
           await loadTrackPreset(track, channel, bank, program);
           requireStoppedProject(project);
           cc(track, 10, 64);
           cc(track, 7, 100);
+          for (var control of controls) {
+            if (!param(control.address, [control.value])) throw new Error('真机连接断开');
+            changedControls.push(control);
+          }
           await sleep(65);
+          var opened = await Promise.all(changedControls.map(control => readTrackParameter(control.address)));
+          if (opened.some((value, index) => value !== changedControls[index].value)) throw new Error('真机未解除试听轨道的静音');
           await ST.preview({ track, note: sampler ? SAMPLER_NOTES[channel] : DRUM_NOTE, ms: sampler ? 850 : 420 });
         } finally {
-          if (panel !== panelReadback || !midi.isDuplex()) throw new Error('试听后连接已切换，请核对轨道音色');
+          if (panel !== panelReadback || model.project !== project || !midi.isDuplex()) throw new Error('试听后连接或工程已切换，请核对轨道音色和静音');
+          for (var control of changedControls) param(control.address, [control.before]);
           await loadTrackPreset(track, channel, before.bank, before.program);
           cc(track, 10, pan);
           cc(track, 7, volume);
           await restoreSoundBuffer(track, frames);
-          var restored = await Promise.all(mix.map(readTrackParameter));
-          if (restored[0] !== pan || restored[1] !== volume) throw new Error('未能确认轨道音量和声像已恢复');
+          var restored = await Promise.all([...mix, ...changedControls.map(control => control.address)].map(readTrackParameter));
+          var original = [pan, volume, ...changedControls.map(control => control.before)];
+          if (restored.some((value, index) => value !== original[index])) throw new Error('未能确认轨道音量、声像和静音已恢复');
         }
         return { restored: true };
       }));
@@ -3552,6 +3594,15 @@
       return { key: v };
     },
     identify: function () { need(); tx([0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]); },
+    playbackStep: playbackStep,
+    sceneLength: sceneLength,
+    songPlayback: function () {
+      if (!model.playing || model.mode !== 2) return null;
+      var step = playbackStep(true);
+      var scene = panelReadback.scene ?? null, row = P().song?.[scene] ?? null;
+      return { scene, row, step: row && clock.sceneStart != null && step >= clock.sceneStart ?
+        (step - clock.sceneStart) % sceneLength(row) : -1 };
+    },
     clockInfo: function () { return { count: clock.count, last: clock.last, startAt: clock.startAt }; },
     _internals: { ProjImage: window.SeqtrakProjectImage } // for offline tests only
   };
