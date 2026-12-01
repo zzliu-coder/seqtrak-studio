@@ -24,7 +24,7 @@ description: 在 Yamaha SEQTRAK 或 SEQTRAK Studio 上担任音乐制作人。�
 
 ## 执行与验收
 
-1. 调用 `get_state`，核对 MIDI 双向、工程、录制、播放，以及当前轨型。使用能确认新鲜度的设备状态。USB 可用于 MIDI、文件传输和音频回录。无线时，蓝牙 MIDI 与 Wi-Fi 文件传输各有独立状态。连接或机身动作看[面板与连接](references/hardware.md)。
+1. 真机任务先用 `get_state` 确认当前工程、播放、录音和轨型，并核对 MIDI 双向。遇到「网页未连接」、缓存或缺少 MCP 工具，先按[连接恢复顺序](references/hardware.md)主动定位并尝试恢复。本机有 Studio App 时先查它能否接入 MCP，再用桥接自带的 Studio 网页兜底。
 2. 在电脑上整理草稿。多轨用 `write_project_draft` 预检目标，再向已授权且停播的当前工程提交；改 Song 时沿用 `read_song` 取得的原段落作为 `song.base`。单项编辑或导入用对应工具。覆盖前按本次授权处理原档。MCP 的工程、轨、格、琴键从 1 起算，Bank 和 Program 使用目录返回值。
 3. 采样按「文件读回 → 琴键分配读回 → 试听」验收。音序按「目标工程和 Pattern → 各轨音符与长度 → 试听」验收。用于核对实际出声时，优先录 SEQTRAK 自己的 USB 音频输出，或请用户听指定琴键。MIDI 回执只能证明指令已发送。见[工作流程与故障](references/workflows.md)。
 4. 写入超时先查该操作状态。状态仍在执行时，保留原操作并等待结果。结果未知时，等连接空闲，读回原目标，确认哪些改动已落地，再续做剩余动作。遇到不认识的错误先读工具返回的 `isError`、文字及结构化数据，再决定下一步。
@@ -32,7 +32,7 @@ description: 在 Yamaha SEQTRAK 或 SEQTRAK Studio 上担任音乐制作人。�
 
 ## 入口
 
-支持 SEQTRAK MCP 的客户端可用已注册的 `seqtrak`。Studio 需要打开并保持真机连接。MCP 默认打开 [Studio](http://127.0.0.1:8787/studio/)。如果设置了 SEQTRAK_PORT，使用对应端口。工具名称和参数以客户端工具清单或仓库 `mcp/README.md` 为准。
+工具名称和参数以已注册的 `seqtrak` MCP 或仓库 `mcp/README.md` 为准。桌面 App、网页和 MCP 服务的地址以当前安装或客户端配置为准。
 
 ## 子代理
 

@@ -11,8 +11,22 @@
 
 这是源码快照。出厂音色名称和分类随源码提供。完整的离线试听片段需要在本机另外准备，仓库里的生成脚本目前适配 macOS 的 Yamaha App。
 
+## 安装 macOS 桌面版
+
+需要 Node.js 和 Python 3。在仓库根目录运行：
+
+```sh
+zsh desktop/macos/install.zsh "$PWD"
+```
+
+应用安装到 `~/Applications/SEQTRAK Studio.app`。安装后保留仓库目录。桌面版复用或启动本机 MCP 服务，默认端口为 `18981`。详见 [macOS 桌面版说明](desktop/macos/README.md)。
+
 ## 使用 SEQTRAK Skill
 
 从这个仓库目录打开 Codex，调用 [seqtrak Skill](.agents/skills/seqtrak/SKILL.md)。它的音色查询脚本和 Studio 共用仓库里的出厂目录，请保留仓库内的目录结构。
 
 需要让 Skill 读写真机时，按 [MCP 安装说明](mcp/README.md) 注册服务，并打开 MCP 启动的 Studio 页面。
+
+## 与 Yamaha SEQTRAK 的关系
+
+SEQTRAK Studio 是为 Yamaha SEQTRAK 编写的独立工具。Yamaha 和 SEQTRAK 名称用于说明兼容设备。出厂音色的名称、分类和 MIDI 编号参考 [Yamaha SEQTRAK Data List](https://data.yamaha.com/files/download/other_assets/5/2226075/SEQTRAK_data_list_En_D0.pdf)。

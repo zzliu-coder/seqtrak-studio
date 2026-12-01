@@ -1,5 +1,17 @@
 # 面板与连接
 
+## 恢复 Studio 桥接
+
+一条可用的链路要经过 Codex → 本机 MCP 服务 → Studio App 窗口或浏览器页面 → 双向 MIDI → SEQTRAK。Wi-Fi 文件传输和 USB 音频回录另行确认。
+
+1. **查当前入口和状态。** 从当前客户端配置、App 安装说明或启动日志找实际服务地址。先用注册的 `get_state`。用配置地址的 `GET /status` 确认响应来自 `seqtrak-mcp`，看 `pageConnected`、主页面的 `ready`，以及是否有 `busy` 或排队操作。主页面 `ready` 表示 MIDI 双向已接通并读到了工程号。若已有操作在运行，先查原操作状态并等它完成，再切换连接。写入前确认当前工程的最新状态和操作范围。
+2. **优先恢复支持 MCP 的 App。** 如果该包提供内置桥接，先打开已有 App 并使用它提供的服务地址。若当前 App 只有 Studio 界面或连接的是另一套服务，打开已配置 MCP 端口的 `/studio/`，优先用已有 Chrome 标签页。使用同一地址的正确入口，浏览器才会接入对应的桥接。在 Mac 上可以用 `open -a 'Google Chrome' '<已配置的 Studio URL>'`，Windows 可以从已安装的 Chrome 或 Edge 打开同一个本机 URL。初次连接若浏览器请求 MIDI（含 SysEx）权限，完成正常授权。
+3. **分辨 MCP 工具缺失和页面缺失。** 如果客户端没加载 MCP 工具，但本机服务在运行，可以通过同一地址的 `POST /tool` 调用只读工具，JSON 为 `{"name":"get_state","arguments":{}}`，请求头为 `Content-Type: application/json`。若监听端口确实没有服务，用安装包提供的启动方式或运行已配置的 `seqtrak-mcp.js --bridge-only`，并保留原配置的 `SEQTRAK_PORT`，再打开它的 `/studio/`。端口已被占用时先核对服务身份。
+4. **页面已连接但设备未就绪时，恢复 MIDI。** 在 Studio 的连接里选同一台 SEQTRAK 的输入、输出。实时控制可用 USB 或已配对的蓝牙 MIDI。工程归档、批量读写和素材传输走 USB，或走蓝牙 MIDI 唤起 Wi-Fi；以实际操作读回为准。等待页面就绪，再取当前工程、播放和录音状态。只有系统尚未看见设备或权限必须由用户操作时，才集中说明所需接线、配对或授权。
+5. **需要绕过前端故障时，优先保留同一套 Studio 操作。** 浏览器自动化可用于重新打开可桥接的页面、连接 MIDI，或复用 Studio `window.ST` 的现有只读接口。只有已知的设备命令才能走直接 MIDI 只读诊断。若写入已有操作号、正在运行或结果不明，保留原操作，先查 `get_operation_status` 并读回目标，再决定剩余动作。任何路径都沿用本次已授权工程和操作范围。
+
+本机的 Mac **SEQTRAK Studio.app 自 1.0.5 起**沿用 18982 的窗口地址，把 Studio 请求转给 Codex 使用的 18981 MCP。启动 App 后用 `get_state` 确认设备和工程号。仍在用 1.0.4 时，可用 [MCP 自带的 Studio 页面](http://127.0.0.1:18981/studio/)。Windows 打包按实际安装包和 MCP 配置验收。先做到「启动 App → 查到桥接页面就绪 → 只读返回正确设备和工程号」。
+
 ## 先确认连接
 
 - **USB**。用可传数据的 USB-C 线连 Mac。Studio 的输入和输出都选 SEQTRAK USB。真机身份与工程号读回后可以走 MIDI 操作。若要回录声音，Mac 录音输入另外选 SEQTRAK USB 音频。换线前先结束读写，拔下后至少等 6 秒再插。
