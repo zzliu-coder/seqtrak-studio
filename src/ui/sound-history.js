@@ -4,8 +4,8 @@
   const UI = window.UI, ST = window.ST, M = ST.model;
   const history = UI.arrangementEdit.history();
   const equal = (a, b) => a?.bank === b?.bank && a?.program === b?.program;
-  const parameterNames = { 5: '滑音时间', 7: '音量', 10: '声像', 71: '共振', 73: '起音',
-    74: '截止', 75: '衰减', 91: '混响', 94: '延迟' };
+  const parameterNames = { 5: '滑音时间', 7: '音量', 10: '声像', 20: 'EQ 高', 21: 'EQ 低', 25: '音高',
+    71: '共振', 73: '起音', 74: '截止', 75: '衰减', 91: '混响', 94: '延迟' };
   let generation = 0, physical, physicalTimer, nativeUndoAt = -Infinity;
   let pageGesture;
   function remember(context, label, before, after, read, write, matches = Object.is, parameter) {
@@ -17,19 +17,29 @@
       await write(value);
     } });
   }
+  function readParameter(track, cc) {
+    return ST.isDuplex() ? ST.readTrackParameter({ track, cc }) ?? M.tracks[track].cc[cc] : UI.ccVal(track, cc);
+  }
+  async function writeParameter(track, cc, value) {
+    const result = ST.setParam({ track, cc, value, _local: !ST.isConnected() });
+    const readback = ST.isDuplex() && ST.readTrackParameter({ track, cc });
+    if (readback && await readback !== value) throw new Error('真机读回的参数与修改不同');
+    return result;
+  }
   function finishPhysical() {
     clearTimeout(physicalTimer);
     if (!physical) return;
     const { track, cc, before, after, context } = physical;
     physical = null;
     remember(context, '调整 ' + ST.TRACKS[track].name + ' ' + parameterNames[cc], before, after,
-      () => M.tracks[track].cc[cc], value => ST.setParam({ track, cc, value }), Object.is, track + ':' + cc);
+      () => readParameter(track, cc), value => writeParameter(track, cc, value), Object.is, track + ':' + cc);
   }
   function finishPageGesture() {
     if (!pageGesture) return;
-    const { context, label, before, read, write, key } = pageGesture;
+    const { context, label, before, track, cc, key } = pageGesture;
     pageGesture = null;
-    if (before != null) remember(context, label, before, read(), read, write, Object.is, key);
+    if (before != null) remember(context, label, before, UI.ccVal(track, cc),
+      () => readParameter(track, cc), value => writeParameter(track, cc, value), Object.is, key);
   }
   ST.on(function (e) {
     if (e.type === 'ports' || e.type === 'change' && ['project', 'trackType', 'projectRestored'].includes(e.what)) {
@@ -48,20 +58,21 @@
     }
     if (e.type !== 'change' || e.what !== 'cc' || e.src !== 'machine' || !parameterNames[e.cc] ||
         e.previous == null || e.previous === e.value || !ST.isDuplex() || !ST.hasCurrentProject() || M.busy ||
-        M.recording || M.recordPending || M.sampling) return;
+        M.recording || M.recordPending || M.sampling || ST.isAuditioning()) return;
     const { track, cc, previous: before, value: after } = e, key = track + ':' + cc;
     if (pageGesture && pageGesture.key !== key) finishPageGesture();
     else if (pageGesture) {
-      const { context, label, before: initial, read, write } = pageGesture;
+      const { context, label, before: initial } = pageGesture;
       pageGesture = null;
-      if (initial != null) remember(context, label, initial, before, read, write, Object.is, key);
+      if (initial != null) remember(context, label, initial, before,
+        () => readParameter(track, cc), value => writeParameter(track, cc, value), Object.is, key);
     }
     if (performance.now() - nativeUndoAt < 120) {
       nativeUndoAt = -Infinity;
       const reconciled = history.reconcile((entry, undo) => entry?.parameter === key &&
         (undo ? entry.after === before && entry.before === after : entry.before === before && entry.after === after));
       if (!reconciled) remember(generation, '机身撤销键 · ' + ST.TRACKS[track].name + ' ' + parameterNames[cc], before, after,
-        () => M.tracks[track].cc[cc], value => ST.setParam({ track, cc, value }), Object.is, key);
+        () => readParameter(track, cc), value => writeParameter(track, cc, value), Object.is, key);
       return;
     }
     if (physical && (physical.track !== track || physical.cc !== cc)) finishPhysical();
@@ -76,19 +87,50 @@
     undoLabel: () => physical ? '调整 ' + ST.TRACKS[physical.track].name + ' ' + parameterNames[physical.cc] : history.undoLabel(),
     redoLabel: () => physical ? undefined : history.redoLabel(),
     onChange: history.onChange,
-    undo: async function () { finishPhysical(); finishPageGesture(); if (await history.undo()) UI.success('已撤销音色或效果改动'); },
-    redo: async function () { finishPhysical(); finishPageGesture(); if (await history.redo()) UI.success('已重做音色或效果改动'); },
+    async replay(action, { project = M.project } = {}) {
+      if (project !== M.project) throw new Error('工程已切换，请重新选择');
+      finishPhysical(); finishPageGesture();
+      const label = history[action + 'Label']();
+      if (!label) return { applied: false };
+      if (!await history[action](true)) throw new Error('未能' + (action === 'undo' ? '撤销' : '重做') + '「' + label + '」');
+      UI.success((action === 'undo' ? '已撤销 ' : '已重做 ') + label);
+      return { applied: true, label };
+    },
+    undo: () => UI.soundHistory.replay('undo').catch(error => UI.error(error.message)),
+    redo: () => UI.soundHistory.replay('redo').catch(error => UI.error(error.message)),
+    async applyParameter(args) {
+      if (M.busy || history.busy()) throw new Error('请等待正在进行的声音操作');
+      finishPhysical(); finishPageGesture();
+      const context = generation, { track, cc, value } = args;
+      const label = parameterNames[cc];
+      const reading = label && ST.readTrackParameter({ track, cc });
+      if (!reading && label && ST.hasUsbMidi() && track < 10 && !ST.isDrumKit(track) && !M.playing) {
+        const project = M.project;
+        const { before, after, changed } = await ST.setSoundParameterWithHistory({ project, track, cc, value });
+        if (changed && generation === context) history.record({
+          label: '调整 ' + ST.TRACKS[track].name + ' ' + label, before, after,
+          write: (state, expected) => ST.replaySoundParameter({ project, track, cc, state, expected })
+        });
+        return { track, cc, value, historyRecorded: changed };
+      }
+      if (!reading) return { ...ST.setParam(args), historyRecorded: false };
+      const before = await reading;
+      if (context !== generation) throw new Error('工程已切换，请重新操作');
+      const result = before === value ? { track, cc, value } : await writeParameter(track, cc, value);
+      remember(context, '调整 ' + ST.TRACKS[track].name + ' ' + label, before, value,
+        () => readParameter(track, cc), next => writeParameter(track, cc, next), Object.is, track + ':' + cc);
+      return { ...result, historyRecorded: before !== value, verified: true };
+    },
     parameter(track, cc, name) {
       const label = '调整 ' + ST.TRACKS[track].name + ' ' + name;
       const key = track + ':' + cc;
       const read = () => ST.isConnected() ? M.tracks[track].cc[cc] : UI.ccVal(track, cc);
-      const write = value => ST.setParam({ track, cc, value, _local: !ST.isConnected() });
       return function (value, final) {
         if (M.busy || history.busy()) return;
         finishPhysical();
         if (pageGesture?.key !== key) finishPageGesture();
-        pageGesture ??= { key, context: generation, label, before: read(), read, write };
-        if (read() !== value) write(value);
+        pageGesture ??= { key, context: generation, label, before: read(), track, cc };
+        if (read() !== value) ST.setParam({ track, cc, value, _local: !ST.isConnected() });
         if (final) finishPageGesture();
       };
     },

@@ -30,3 +30,9 @@ zsh desktop/macos/install.zsh "$PWD"
 ## 与 Yamaha SEQTRAK 的关系
 
 SEQTRAK Studio 是为 Yamaha SEQTRAK 编写的独立工具。Yamaha 和 SEQTRAK 名称用于说明兼容设备。出厂音色的名称、分类和 MIDI 编号参考 [Yamaha SEQTRAK Data List](https://data.yamaha.com/files/download/other_assets/5/2226075/SEQTRAK_data_list_En_D0.pdf)。
+
+## 使用许可
+
+项目自己的代码和文档采用 [SEQTRAK Studio 非商业使用许可](LICENSE)。非商用可使用、修改和再分发。分发时请保留原版权声明和完整许可文本。商用须先取得权利人的书面同意，可联系 [仓库维护者](https://github.com/zzliu-coder) 申请。
+
+Yamaha 的商标、出厂数据、音频素材和其他第三方内容依各自条款处理。

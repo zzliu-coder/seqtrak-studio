@@ -9,17 +9,15 @@
   var readButton, loopButton, repeatButton, writeButton, launch, undoButton, redoButton;
   var preview, playSettings, cue, loopSelectedScene;
   var songParts = [], board, columns = [], selectedClip, arrangementPosition;
-  var songAudition = UI.createRangeAudition({
+  function sceneAt(step) {
+    return songParts.findIndex(part => step >= part.start && step < part.start + part.length);
+  }
+  var songPlayback = UI.createPlaybackControls({
     visible: function () { return !pane.hidden && $('tab-seq').classList.contains('on'); },
-    parts: function () { return songParts; },
-    startAt: function () { return songParts[current]?.start ?? 0; },
-    canUseScene: function () { return !preview && !drafts[M.project]?.rows && !!ST.project().song?.length; },
-    steps: function (range) {
-      var first = Math.floor(range.start / 16) + 1, last = Math.ceil(range.end / 16);
-      return '第 ' + (first === last ? first : first + '–' + last) + ' 小节';
-    }
+    length: function () { var last = songParts.at(-1); return last ? last.start + last.length : 0; },
+    canLoop: function (range) { return !preview && !drafts[M.project]?.rows && sceneAt(range.start) === sceneAt(range.end - 1); }
   });
-  $('auditionTransport').append(songAudition.root);
+  $('auditionTransport').append(songPlayback.root);
   var readingLiveSong = false;
   function readLiveSong() {
     if (readingLiveSong || !ST.isDuplex() || !ST.hasCurrentProject() || M.busy || M.mode !== 2 || ST.project().song) return;
@@ -89,7 +87,7 @@
       if (M.project !== project) return;
       current = rows === before ? previous : next;
       if (focus) selectClip(null);
-      songAudition.clearRange();
+      songPlayback.clearRange();
     }
     working = true;
     render();
@@ -207,7 +205,7 @@
   UI.previewArrangementRows = function (rows) {
     if (!$('tab-seq').classList.contains('on')) UI.showTab('seq');
     preview = { rows, from: preview?.from ?? current };
-    songAudition.clearRange();
+    songPlayback.clearRange();
     keyPanelOpen = false;
     current = 0;
     if (mode !== 'arrangement') open('arrangement'); else render();
@@ -217,7 +215,7 @@
   function closePreview(adopt) {
     var { rows, from } = preview;
     preview = null;
-    songAudition.clearRange();
+    songPlayback.clearRange();
     current = from;
     if (adopt) updateSong(function (draft) { draft.splice(0, draft.length, ...rows); current = 0; }, true);
     else { render(); pane.querySelector('.scene-generate')?.focus(); }
@@ -228,7 +226,7 @@
   }
   function paintStatus() {
     if (pane.hidden) return;
-    songAudition.paint();
+    songPlayback.paint();
     var draft = drafts[M.project], song = ST.project().song, connected = ST.isConnected();
     var ready = !preview && !working && !M.busy && !M.playing && !M.recording && !M.recordPending;
     if ($('tab-seq').classList.contains('on')) UI.draftNotice(!preview && draft?.rows ? '编排草稿待写入' : '');
@@ -268,7 +266,13 @@
   }
   function paintBoard(rows) {
     var score = ST.project();
-    songParts = window.SeqtrakRangeAudition.arrangement(rows);
+    var start = 0;
+    songParts = rows.map(function (row) {
+      var length = row.length || Math.max(...row.patterns.map(function (pattern, track) { return score.len[track][pattern] || 16; }));
+      var part = { start: start, length: length };
+      start += length;
+      return part;
+    });
     columns.forEach(function ({ node, bars, lengthText, clips }, index) {
       var part = songParts[index], row = rows[index], end = part.start + part.length, widths = [];
       bars.replaceChildren();
@@ -307,13 +311,12 @@
         }
       });
     });
-    songAudition.bindRuler(board);
+    songPlayback.bindRuler(board);
   }
   function renderBoard(rows, editable, scrollLeft) {
     var scroller = h('div', { class: 'scene-scroll', hidden: '' });
     scroller.hidden = !rows.length;
     board = h('div', { class: 'scene-board' });
-    board.title = '拖动小节尺选择试听范围 · Esc 清除';
     var axis = h('div', { class: 'scene-axis' });
     axis.append(h('div', { class: 'scene-axis-bar' }, '小节'), h('div', { class: 'scene-axis-header' }, '轨道'));
     ST.TRACKS.forEach(function (track) { axis.append(h('div', { class: 'scene-lane' }, track.name)); });
@@ -334,7 +337,7 @@
       handle.onclick = function () {
         selectClip(null);
         current = index;
-        songAudition.clearRange();
+        songPlayback.clearRange();
         if (!preview && ST.isDuplex() && M.mode === 2 && !drafts[M.project]?.rows) UI.run('selectSongScene', { scene: index });
         render(); focusScene();
       };
@@ -514,7 +517,7 @@
       loopButton = button('循环本段', ready, function () {
         if (M.playing) UI.run('setSongHold', { scene: current, on: !M.songHold || current !== (M.pendingScene ?? M.scene) });
         else {
-          songAudition.clearRange();
+          songPlayback.clearRange();
           loopSelectedScene = !loopSelectedScene;
           paintStatus();
         }
@@ -599,8 +602,7 @@
     }
     mode = name;
     sequence.hidden = name !== 'sequence'; pane.hidden = name !== 'arrangement';
-    if (pane.hidden) songAudition.stop();
-    songAudition.paint();
+    songPlayback.paint();
     document.querySelectorAll('[data-workspace]').forEach(function (el) {
       var on = el.dataset.workspace === name;
       el.classList.toggle('on', on); el.setAttribute('aria-pressed', String(on));
@@ -664,17 +666,22 @@
     if (e.type !== 'change' || mode !== 'arrangement') return;
     if (e.what === 'project' || e.what === 'projectRestored') render();
     else if (e.what === 'connection' || e.what === 'song' && !drafts[M.project]?.rows) render();
-    else if (e.what === 'length' && !e.unchanged || e.what === 'synth' && e.track == null) { songAudition.clearRange(); render(); }
+    else if (e.what === 'length' && !e.unchanged || e.what === 'synth' && e.track == null) { songPlayback.clearRange(); render(); }
     else if (e.what === 'playing' || e.what === 'recording' || e.what === 'sampling') render();
     else if (['song', 'scene', 'pendingScene', 'sceneLoop', 'songPlayMode', 'songHold', 'playing', 'recording', 'launchQuantize', 'mode'].includes(e.what)) paintStatus();
   });
-  UI.playArrangement = function () {
+  UI.playArrangement = async function () {
     if (preview || drafts[M.project]?.rows || !ST.project().song?.length) {
       UI.toast('先读取或应用真机编排后再播放');
       return;
     }
-    var scene = songAudition.exactScene();
-    return UI.run('playSong', { scene: scene < 0 ? current : scene, loop: scene >= 0 || !!loopSelectedScene });
+    var range = songPlayback.selection();
+    if (!range) return UI.run('playSong', { scene: current, loop: !!loopSelectedScene });
+    var scene = sceneAt(range.start), last = sceneAt(range.end - 1);
+    var loop = scene === last && songPlayback.loopEnabled();
+    var result = await UI.run('playSong', { scene: scene, loop: loop });
+    if (result?.playing) UI.toast(loop ? '真机循环第 ' + (scene + 1) + ' 段' : '真机从第 ' + (scene + 1) + ' 段开头顺播');
+    return result;
   };
   UI.arrangementRows = scenes;
   UI.previewArrangement = showPreview;

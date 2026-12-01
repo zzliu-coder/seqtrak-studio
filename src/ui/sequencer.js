@@ -17,13 +17,51 @@
   var stepWindow = UI.createStepWindow({ grid: grid, scroller: scroller, getView: function () { return view; }, setView: setStepView });
   var inspectorSlot = $('inspectorSlot'), inspectorPanel = null;
   var inspectorTabs = Array.from(document.querySelectorAll('[data-inspector]'));
-  var sequenceMuted = window.SeqtrakRangeAudition.sequenceMuted;
-  var audition = UI.createRangeAudition({
-    visible: sequenceVisible, parts: window.SeqtrakRangeAudition.sequence,
-    nativeMix: true, trackMuted: sequenceMuted, onMixChange: paintTrackMutes,
-    steps: function (range) { return '第 ' + (range.start + 1) + '–' + range.end + ' 格'; }
+  var audition, singlePassEnd;
+  function stopSequenceAudition() { audition?.abort(); }
+  UI.isSequenceAuditioning = () => !!audition;
+  UI.stopSequenceAudition = stopSequenceAudition;
+  function sequenceMuted(track) {
+    return M.solo >= 0 ? M.solo !== track : !!M.tracks[track].muted;
+  }
+  var playback = UI.createPlaybackControls({
+    visible: sequenceVisible,
+    length: function () { return Math.max(...M.tracks.map(function (track, index) { return UI.len(index); })); },
+    patternLoop: true, onRangeChange: stopSequenceAudition,
+    trackMuted: sequenceMuted, onMixChange: paintTrackMutes, cellSelection: selection,
+    clearCellSelection: function () { stopSequenceAudition(); UI.clearSequenceSelection(); refreshSelection(); }
   });
-  $('auditionTransport').append(audition.root);
+  $('auditionTransport').append(playback.root);
+  UI.sequencePlaybackSelection = function () {
+    var time = playback.selection();
+    if (time) return { ...time, tracks: M.tracks.map(({ pattern }, track) => ({ track, pattern })) };
+    var cell = selection();
+    if (!cell) return null;
+    return { start: cell.start, end: cell.start + cell.length, tracks: [{ track: cell.track, pattern: cell.pattern }],
+      note: cell.length === 1 ? sel.note : undefined, tickOffset: cell.length === 1 ? sel.tickOffset : undefined };
+  };
+  async function playSelection(target, repeat) {
+    if (audition) return;
+    audition = new AbortController();
+    UI.paintHeader();
+    try {
+      return await UI.run('previewSequenceRange', { ...target, repeat, signal: audition.signal, onStep: paintPlayhead });
+    } finally {
+      audition = null;
+      UI.paintHeader();
+    }
+  }
+  UI.playSequence = async function () {
+    var selection = UI.sequencePlaybackSelection();
+    if (selection) return playSelection(selection, playback.loopEnabled);
+    var result = await UI.run('playPattern');
+    if (result?.playing && !playback.loopEnabled()) {
+      var lengths = M.tracks.map((_, track) => UI.len(track));
+      var audible = lengths.filter((_, track) => !sequenceMuted(track));
+      singlePassEnd = Math.max(...(audible.length ? audible : lengths));
+    }
+    return result;
+  };
   function setInspector(panel) {
     if (panel !== 'soundPane') UI.closeLibraryPicker?.();
     inspectorPanel = panel;
@@ -341,7 +379,7 @@
       class: s % 4 === 0 ? 'count major' : 'count', 'data-audition-start': s, 'data-audition-end': s + 1
     }, s % 4 === 0 ? String(s + 1) : '·'), s);
     hdr.appendChild(hc); grid.appendChild(hdr);
-    audition.bindRuler(hc);
+    playback.bindRuler(hc);
     ST.TRACKS.forEach(function (track, t) {
       var row = h('div', { class: 'grow' + (t === 7 ? ' sep' : '') });
       var names = h('div', { class: 'gname' });
@@ -349,7 +387,6 @@
       tn.onclick = function () {
         UI.clearSequenceSelection();
         UI.run('selectTrack', { track: t });
-        ST.preview({ track: t, note: ST.isDrum(t) ? 60 : ST.isDrumKit(t) ? ST.DRUMKIT_NOTES[M.tracks[t].drumKitKey] : UI.lastNote });
       };
       var pl = h('button', { type: 'button', class: 'pl', 'aria-label': track.name + ' Pattern', 'aria-haspopup': 'menu', title: '切换、复制或清空 ' + track.name + ' 的 Pattern' });
       pl.onclick = function (event) { openPatternMenu(t, event); };
@@ -387,18 +424,24 @@
     var label = ST.TRACKS[track].name + ' 第 ' + (step + 1) + ' 格';
     var title = drum ? '按住 Shift 点选，保留鼓格状态' : '';
     var content = '';
-    if (drum && on) content = '<span class="v" style="width:' + Math.round(velocity / 127 * 100) + '%"></span>';
-    else if (drum && UI.hasDrumLocks(project.drumDetails[track][pattern][step])) {
+    if (drum && !on && UI.hasDrumLocks(project.drumDetails[track][pattern][step])) {
       content = '<span class="motion-mark" aria-hidden="true"></span>';
       label += ' · 参数动作';
       title = '参数动作 · Shift 点选查看';
     } else if (kit && on) {
       content = String(notes.length);
       title = '琴键 ' + notes.map(function (note) { return ST.DRUMKIT_NOTES.indexOf(note.note) + 1; }).join('、');
-    } else if (on) {
-      content = ST.noteName(notes[0].note).replace(/-?\d+$/, '') + (notes.length > 1 ? '<span class="c">' + notes.length + '</span>' : '') +
-        '<span class="g" style="width:' + Math.min(100, Math.round(notes[0].gate / 120 * 100)) + '%"></span>';
+    } else if (!drum && on) {
+      content = ST.noteName(notes[0].note).replace(/-?\d+$/, '') + (notes.length > 1 ? '<span class="c">' + notes.length + '</span>' : '');
       title = notes.map(function (note) { return ST.noteName(note.note); }).join(' ');
+    }
+    if (on) {
+      // A step can contain several notes or kit keys. The bar shows the strongest hit.
+      if (!drum) velocity = Math.max(...notes.map(function (note) { return note.vel; }));
+      content += '<span class="v" aria-hidden="true" style="width:' + Math.round(velocity / 127 * 100) + '%"></span>';
+      cell.setAttribute('aria-description', (notes.length > 1 ? '最高力度 ' : '力度 ') + velocity);
+    } else {
+      cell.removeAttribute('aria-description');
     }
     cell.classList.toggle('drum', drum || kit);
     cell.classList.toggle('syn', !drum && !kit);
@@ -459,10 +502,12 @@
     paintGridEdge();
   }
   function selectCell(t, s, extend) {
+    stopSequenceAudition();
     var p = M.tracks[t].pattern;
     var anchor = extend && sel?.t === t && sel.p === p ? sel.anchor : s;
     closePop();
     sel = { t: t, p: p, s: s, anchor: anchor };
+    if (playback.selection()) playback.clearRange();
   }
   var currentCell, tabStop, rangeCells = [];
   function paintTrackMutes() {
@@ -531,8 +576,7 @@
     selectCell(t, s, e.shiftKey);
     if (drum && !e.shiftKey) {
       var on = !UI.hasStep(t, s);
-      editDrumStep(t, s, 'toggleDrumStep', { on }, on ? '点亮 ' : '移除 ')
-        .then(function (ok) { if (ok && on && !M.playing) ST.preview({ track: t }); });
+      editDrumStep(t, s, 'toggleDrumStep', { on }, on ? '点亮 ' : '移除 ');
     }
     if (sel && !inspectorPanel) setInspector('detail');
     var noteTrack = ST.isNote(t) && !ST.isDrumKit(t);
@@ -637,7 +681,6 @@
         setInspector('detail');
         refreshSelection();
       },
-      audition: function () { audition.start({ start: range.start, end: range.start + range.length }, new Set([t])); },
       motion: range.length > 1 && ST.isDrum(t) && function () { openDrumMotion(range, restoreFocus); },
       moveEarlier: hasContent(content) && range.start > 0 && function () { moveSteps(-1); },
       moveLater: hasContent(content) && range.start + range.length < UI.len(t) && function () { moveSteps(1); },
@@ -835,7 +878,7 @@
           ' 中，所有格子的' + name + '锁和旋钮动作都会清除。鼓点和其他参数保留。',
         action: '清除' + name + '锁'
       }) && M.project === project && M.tracks[t].pattern === p && ST.isConnected() === online) {
-        UI.run('clearDrumLocks', { track: t, field: lock.key });
+        UI.run('clearDrumLocks', { track: t, pattern: p, project: project, field: lock.key });
       }
     };
     actions.appendChild(clear);
@@ -894,7 +937,7 @@
         return;
       }
       detail.appendChild(fld('力度', 1, 127, 1, v, String, function (nv) {
-        editDrumStep(t, s, 'toggleDrumStep', { on: true, vel: nv }, '调整力度 · ').then(function (changed) { if (changed && !M.playing) ST.preview({ track: t, vel: nv }); });
+        editDrumStep(t, s, 'toggleDrumStep', { on: true, vel: nv }, '调整力度 · ');
       }));
       [
         ['微时序', 'microTiming', -60, 59, function (value) { return value + ' tick'; }],
@@ -905,6 +948,13 @@
           editDrumStep(t, s, 'setDrumStepDetail', { field: field[1], value: value }, '调整' + field[0] + ' · ');
         }));
       });
+      var audition = h('button', { type: 'button', class: 'btn ghost', title: '用真机试听这格的力度和参数锁' }, '试听这格');
+      audition.onclick = async function () {
+        audition.disabled = true;
+        try { await playSelection({ start: s, end: s + 1, tracks: [{ track: t, pattern: p }] }); }
+        finally { audition.disabled = false; }
+      };
+      actions.appendChild(audition);
       renderDrumLocks(t, p, s, stepDetail, true, actions);
     } else {
       var ns = UI.synthNotes(t).filter(function (n) { return n.step === s; });
@@ -1242,7 +1292,7 @@
     return seqTab.classList.contains('on') && !sequence.hidden;
   }
   function paintPanels() {
-    audition.paint();
+    playback.paint();
     if (inspectorPanel === 'detail') renderDetail();
     else if (inspectorPanel) renderDrawer();
     UI.pianoRoll.render();
@@ -1253,17 +1303,27 @@
   }
   UI.sequenceWorkspaceChanged = function () {
     closePop();
-    if (!sequenceVisible()) audition.stop();
-    audition.paint();
+    if (!sequenceVisible()) stopSequenceAudition();
+    playback.paint();
     renderAll();
   };
+  window.addEventListener('ui-tab', function () { if (!sequenceVisible()) stopSequenceAudition(); });
   function refreshSelection() {
     paintEditRange();
     schedulePaint();
   }
   var lastPh = [];
   UI.onFrame(function (s) {
-    if (!cellEls.length || !sequenceVisible()) return;
+    if (audition) return;
+    if (singlePassEnd != null && s >= singlePassEnd) {
+      singlePassEnd = null;
+      UI.run('stop');
+      return;
+    }
+    paintPlayhead(s);
+  });
+  function paintPlayhead(s) {
+    if (!cellEls.length || s >= 0 && !sequenceVisible()) return;
     var pr = ST.project();
     for (var t = 0; t < 11; t++) {
       var len = pr.len[t][M.tracks[t].pattern] || 16, ph = s < 0 ? -1 : s % len, row = cellEls[t];
@@ -1272,7 +1332,7 @@
       if (ph >= 0 && row[ph]) row[ph].classList.add('ph');
       lastPh[t] = ph;
     }
-  });
+  }
   var frame = 0, needFull = false, needPattern = false, needBar = false;
   var changedTracks = new Set();
   function schedulePaint() {
@@ -1289,6 +1349,11 @@
     });
   }
   ST.on(function (e) {
+    if (e.type === 'ports' || e.type === 'change' && (e.what === 'project' || e.what === 'playing')) {
+      if (!M.playing || e.what === 'project') singlePassEnd = null;
+      if (e.what !== 'playing' || M.playing) stopSequenceAudition();
+    }
+    if (e.type === 'change' && (e.what === 'projectRestored' || e.what === 'pattern' || e.what === 'recording' && M.recording || e.what === 'sampling' && M.sampling)) stopSequenceAudition();
     if (e.type === 'note' && e.on && M.playing && sequenceVisible() && ST.isDrum(e.track)) {
       var step = UI.stepNow(), length = UI.len(e.track), pattern = M.tracks[e.track].pattern;
       var hits = ST.project().drum[e.track][pattern];
@@ -1314,7 +1379,6 @@
     if (e.type === 'ports' || e.type === 'change' && e.what === 'trackType') closePop();
     if (!sequenceVisible()) return;
     if (e.type === 'change') {
-      if (!e.unchanged && ['pattern','length','trackType'].includes(e.what)) audition.stop();
       if (e.what === 'stepPage') { stepWindow.paint(); return; }
       if (['bpm', 'swing', 'key-press', 'metronome', 'masterVolume', 'pendingScene', 'songHold', 'songPlayMode', 'launchQuantize'].includes(e.what)) return;
       if (e.track != null && e.step != null && ST.isDrum(e.track)) {

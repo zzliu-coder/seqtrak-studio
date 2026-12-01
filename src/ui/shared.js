@@ -283,6 +283,12 @@
   document.querySelectorAll('.tabs button').forEach(function (b) { b.onclick = function () { UI.showTab(b.dataset.tab); }; });
 
   /* ---------------- header ---------------- */
+  var version = navigator.userAgent.match(/\bSEQTRAKStudio\/([^\s]+)/i)?.[1];
+  if (version) {
+    var studioVersion = $('studioVersion');
+    studioVersion.textContent = 'v' + version;
+    studioVersion.hidden = false;
+  }
   var projSel = $('tProj');
   for (var p = 0; p < 8; p++) projSel.add(new Option(String(p + 1), String(p)));
   projSel.onchange = function () { UI.run('switchProject', { project: +projSel.value }); UI.say('按住 ' + UI.K('PROJECT↑') + '，再按方键 ' + UI.K(String(+projSel.value + 1))); };
@@ -290,7 +296,7 @@
   $('tSwing').onchange = function () { UI.run('setSwing', { swing: +$('tSwing').value }); UI.say('按 ' + UI.K('SWING') + '，或按住它转 ' + UI.K('ALL') + '；按住 ' + UI.K('DELETE') + ' 再按 ' + UI.K('SWING') + ' 归零'); };
   var startingPlayback = false, webPlaybackProject = null;
   UI.togglePlay = async function () {
-    if (UI.stopRangePlayback?.()) return;
+    if (UI.isSequenceAuditioning?.()) { UI.stopSequenceAudition(); return; }
     if (startingPlayback) return;
     if (M.playing) { await UI.run('stop'); return; }
     if (!ST.isDuplex() || !ST.hasCurrentProject() || !M.transportKnown) {
@@ -298,14 +304,12 @@
       return;
     }
     if (M.busy || M.sampling) return;
-    if (UI.startSelectedPlayback?.()) return;
     startingPlayback = true;
     var project = M.project;
     try {
       UI.lessonAudio?.stop();
-      var result = $('tab-seq').classList.contains('on') ?
-        ($('arrangement').hidden ? await UI.run('playPattern') : await UI.playArrangement()) :
-        await UI.run('play');
+      var inEditor = $('tab-seq').classList.contains('on'), inSequence = inEditor && $('arrangement').hidden;
+      var result = inSequence ? await UI.playSequence() : inEditor ? await UI.playArrangement() : await UI.run('play');
       if (result?.playing && M.project === project && M.playing) {
         webPlaybackProject = project;
         if (document.hidden) await UI.run('stop');
@@ -313,6 +317,7 @@
     } finally { startingPlayback = false; }
   };
   document.addEventListener('visibilitychange', function () {
+    if (document.hidden) UI.stopSequenceAudition?.();
     if (document.hidden && webPlaybackProject === M.project && M.playing && ST.isDuplex()) UI.run('stop');
   });
   ST.on(function (event) {
@@ -323,7 +328,9 @@
   UI.toggleRecord = function () { return UI.run('setRecording', { on: !M.recording && !M.recordPending }); };
   $('tRecord').onclick = UI.toggleRecord;
   document.addEventListener('keydown', function (e) {
-    if (!e.defaultPrevented && e.code === 'Space' && !e.shiftKey && !/INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY/.test(e.target.tagName)) {
+    if (!e.defaultPrevented && e.code === 'Space' && !e.altKey && !e.ctrlKey && !e.metaKey &&
+        (e.shiftKey ? !e.target.closest('input,select,textarea,[contenteditable],dialog,[role=menu]') :
+          !/INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY/.test(e.target.tagName))) {
       e.preventDefault(); UI.togglePlay();
     }
   });
@@ -372,9 +379,14 @@
     if (document.activeElement !== $('tSwing')) $('tSwing').value = M.swing;
     projSel.value = String(M.project);
     paintRecording();
-    var play = $('tPlay'), selectedRange = UI.rangePlaybackLabel?.(), playing = M.playing || !!UI.isRangePlaying?.();
-    var label = playing ? '停止播放' : '播放', description = selectedRange && !M.playing ? ' · ' + selectedRange : '';
-    play.title = label + description + '（空格）';
+    var play = $('tPlay'), playing = M.playing || !!UI.isSequenceAuditioning?.();
+    var inSequence = $('tab-seq').classList.contains('on') && !$('sequence').hidden;
+    var selected = !playing && inSequence ? UI.sequencePlaybackSelection?.() : null;
+    var track = selected?.tracks.length === 1 ? ST.TRACKS[selected.tracks[0].track].name + ' ' : '';
+    var label = playing ? '停止播放' : selected ? '试听 ' + track +
+      (selected.end === selected.start + 1 ? '第 ' + selected.end + ' 格' :
+        '第 ' + (selected.start + 1) + '–' + selected.end + ' 格') : '播放';
+    play.title = label + '（空格）';
     play.setAttribute('aria-label', label);
     if (play.classList.contains('on') !== playing) {
       play.classList.toggle('on', playing);

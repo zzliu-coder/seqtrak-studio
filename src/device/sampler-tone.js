@@ -16,6 +16,7 @@
   for (var field of Object.values(fields)) {
     field.offsets.forEach(function (offset) { sizes.set(offset, field.size ?? 1); });
   }
+  var replySizes = Array.from(sizes.values());
   window.createSeqtrakSamplerTone = function (readParam, param, req, sleep) {
     var slots = [];
     function address(key, offset) { return [0x41, key * 16 + 0x0A, offset]; }
@@ -32,9 +33,15 @@
       for (var name of Object.keys(fields)) values[name] = slot.get(offsetsFor(name, slot)[0]) - (fields[name].bias ?? 0);
       return values;
     }
+    async function read(key) {
+      const values = await Promise.all(requests(key).map(readParam));
+      if (values.some((value, index) => value.length !== replySizes[index])) throw new Error('未读到完整的采样音色参数');
+      return get(key);
+    }
     return {
       requests: requests,
       get: get,
+      read: read,
       bounds: function (name) { return Object.hasOwn(fields, name) ? [fields[name].min, fields[name].max] : null; },
       reset: function (key) {
         if (key == null) slots = [];
@@ -54,7 +61,7 @@
         if (!Object.hasOwn(fields, name)) throw new Error('请选择 SAMPLER 音色参数');
         var { min, max, bias = 0, size = 1 } = fields[name];
         if (!Number.isInteger(value) || value < min || value > max) throw new Error('采样音色参数超出范围');
-        if (!get(key)) await Promise.all(requests(key).map(readParam));
+        if (!get(key)) await read(key);
         if (name === 'decayTime') await readParam(address(key, gateOffset));
         var encoded = value + bias, bytes = size === 2 ? [encoded >> 7, encoded & 127] : [encoded];
         var addresses = offsetsFor(name, slots[key]).map(function (offset) { return address(key, offset); });

@@ -863,6 +863,27 @@ const TOOLS = [
     handler: async () => done('Playback stopped', await pageCall('stop', 'stop', {}, T_FAST)),
   },
   {
+    name: 'play_pattern',
+    description: 'Start the current Patterns from the beginning on the native sequencer. Uses the device’s step locks and effects. Optionally assert the active project.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: { project: PROJECT_PROP } },
+    handler: async (a) => {
+      const project = a.project === undefined ? undefined : int(a.project, 'project', 1, 8) - 1;
+      return { ok: true, ...await pageCall('play_pattern', 'playPattern', { project }, T_FAST) };
+    },
+  },
+  {
+    name: 'set_panel_mode',
+    description: 'Switch the stopped SEQTRAK to Pattern, Mixer, Song, or Scene mode without starting playback.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['mode'], properties: {
+      mode: { type: 'string', enum: ['pattern', 'mixer', 'song', 'scene'] }, project: PROJECT_PROP,
+    } },
+    handler: async (a) => {
+      if (!['pattern', 'mixer', 'song', 'scene'].includes(a.mode)) throw new ToolError('Choose pattern, mixer, song, or scene.');
+      const project = a.project === undefined ? undefined : int(a.project, 'project', 1, 8) - 1;
+      return { ok: true, ...await pageCall('set_panel_mode', 'setPanelMode', { mode: a.mode, project }, T_FAST) };
+    },
+  },
+  {
     name: 'set_recording',
     description: 'Start or stop real-time note recording on the currently selected melodic track in sequencer mode. To choose the track, use select_track first. Starting can wait until the next launch boundary.',
     inputSchema: {
@@ -898,6 +919,55 @@ const TOOLS = [
       const result = await pageCall('preview_note', 'preview', { track, note, key: key === null ? null : key - 1, vel, ms }, T_FAST);
       if (!result) throw new ToolError('Connect to the SEQTRAK before auditioning a note.');
       return { ok: true, track: track + 1, note: noteName(result.note), midi: result.note, durationMs: ms };
+    },
+  },
+  {
+    name: 'preview_drum_step',
+    description: 'Audition one ordinary Drum step on the connected SEQTRAK, using its velocity and supported step locks. Stop playback first. Restores and reads back temporarily adjusted track parameters. Does not reproduce preceding notes, step probability, or timing.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['project', 'track', 'pattern', 'step'],
+      properties: { project: PROJECT_PROP, track: DRUM_TRACK_PROP, pattern: PATTERN_PROP, step: { type: 'integer', minimum: 1, maximum: 128 } } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8), track = parseTrack(a.track, 'drum');
+      const pattern = int(a.pattern, 'pattern', 1, 6), step = int(a.step, 'step', 1, 128);
+      const result = await pageCall('preview_drum_step', 'previewDrumStep', { project: project - 1, track, pattern: pattern - 1, step: step - 1 }, T_FAST);
+      return { ...result, ok: true, project, track: track + 1, pattern, step };
+    },
+  },
+  {
+    name: 'preview_track_sound',
+    description: 'Audition a library preset or sample on the USB-connected SEQTRAK without keeping it in the project. Temporarily loads the preset on a compatible ordinary Drum, Synth, DX, or SAMPLER track. Restores and reads back the original sound and mix values. Stop playback first.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['project', 'track', 'bank', 'program'],
+      properties: { project: PROJECT_PROP, track: TRACK_PROP, bank: { type: 'integer', minimum: 0, maximum: 47 },
+        program: { type: 'integer', minimum: 0, maximum: 127 }, key: { type: 'integer', minimum: 1, maximum: 7 } } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8), track = parseTrack(a.track);
+      if (a.key != null && track !== 10) throw new ToolError('key applies to SAMPLER.');
+      const key = a.key == null ? undefined : int(a.key, 'key', 1, 7) - 1;
+      const bank = int(a.bank, 'bank', 0, track === 10 ? 11 : 47);
+      const program = int(a.program, 'program', 0, track === 10 && bank === 11 ? 71 : 127);
+      const result = await pageCall('preview_track_sound', 'previewTrackSound', { project: project - 1, track, bank, program, key }, T_FAST);
+      return { ok: true, project, track: track + 1, bank, program, ...result };
+    },
+  },
+  {
+    name: 'read_sound_history',
+    description: 'Read the next undo and redo labels from the active Studio session’s sound and effect history.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async () => {
+      const result = await pageCall('read_sound_history', 'readSoundHistory', {}, T_FAST);
+      return { ok: true, project: result.project + 1, undo: result.undo ?? null, redo: result.redo ?? null };
+    },
+  },
+  {
+    name: 'replay_sound_history',
+    description: 'Undo or redo the latest supported sound or effect edit in the same history used by Studio. Writes the recorded value back to the named active project. Read the labels with read_sound_history.',
+    inputSchema: { type: 'object', required: ['project', 'action'], additionalProperties: false,
+      properties: { project: PROJECT_PROP, action: { type: 'string', enum: ['undo', 'redo'] } } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8);
+      if (a.action !== 'undo' && a.action !== 'redo') throw new ToolError('Choose undo or redo.');
+      const result = await pageCall('replay_sound_history', 'replaySoundHistory', { project: project - 1, action: a.action }, T_FAST);
+      return { ok: true, project, action: a.action, ...result };
     },
   },
   {
@@ -1410,6 +1480,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'clear_drum_locks',
+    description: 'Clear every lock and motion event for one specified parameter in a standard Drum Pattern. Preserves the hits and other parameters. Stop playback first. Reads the result back from the instrument.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['project', 'track', 'pattern', 'field'],
+      properties: { project: PROJECT_PROP, track: DRUM_TRACK_PROP, pattern: PATTERN_PROP, field: { type: 'string', enum: DRUM_LOCK_FIELDS } } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8), track = parseTrack(a.track, 'drum'), pattern = int(a.pattern, 'pattern', 1, 6);
+      if (!DRUM_LOCK_FIELDS.includes(a.field)) throw new ToolError('Choose a Drum parameter lock.');
+      const result = await pageCall('clear_drum_locks', 'clearDrumLocks', { project: project - 1, track, pattern: pattern - 1, field: a.field }, T_FILES);
+      return { ok: true, project, track: track + 1, pattern, field: a.field, cleared: result.cleared };
+    },
+  },
+  {
     name: 'set_drumkit_step',
     description: 'Add or remove one of the seven DrumKit keys on a step without changing other keys on that step. The track must already be a DrumKit.',
     inputSchema: { type: 'object', additionalProperties: false, required: ['track', 'step', 'key', 'on'], properties: {
@@ -1608,6 +1690,84 @@ const TOOLS = [
       }
       const r = await pageCall('change_sound', 'changeSound', args, T_FAST);
       return done(`${tlabel(track)} sound → bank ${bank}, program ${program}`, r);
+    },
+  },
+  {
+    name: 'read_track_sound',
+    description: 'Read the assigned sound name and numbers from the device. Give key 1–7 for DrumKit or SAMPLER. This does not audition or apply a sound.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['track'], properties: {
+      track: TRACK_PROP, key: { type: 'integer', minimum: 1, maximum: 7 }, project: PROJECT_PROP,
+    } },
+    handler: async (a) => {
+      const track = parseTrack(a.track), key = int(a.key, 'key', 1, 7, null);
+      const project = a.project === undefined ? undefined : int(a.project, 'project', 1, 8) - 1;
+      const sound = await pageCall('read_track_sound', 'readTrackSound', { track, ...(key != null && { key: key - 1 }), project }, T_FAST);
+      return { ok: true, track: track + 1, ...(key != null && { key }), ...sound };
+    },
+  },
+  {
+    name: 'save_track_sound',
+    description: 'Save the current sound of an ordinary Drum, Synth, or DX track as a new user sound on the SEQTRAK and read back its assignment. This changes the track’s assigned sound to the new copy. Use only when the user requests it.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['project', 'track'], properties: { project: PROJECT_PROP, track: TRACK_PROP } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8), track = parseTrack(a.track);
+      if (track >= 10) throw new ToolError('Choose an ordinary Drum, Synth, or DX track.');
+      const result = await pageCall('save_track_sound', 'saveTrackSound', { project: project - 1, track }, T_MED);
+      return { ok: true, ...result, project, track: track + 1 };
+    },
+  },
+  {
+    name: 'select_sampler_key',
+    description: 'Select and read back a SAMPLER key on the device without triggering its sound or starting capture.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['key'], properties: {
+      key: { type: 'integer', minimum: 1, maximum: 7 }, project: PROJECT_PROP,
+    } },
+    handler: async (a) => {
+      const key = int(a.key, 'key', 1, 7);
+      const project = a.project === undefined ? undefined : int(a.project, 'project', 1, 8) - 1;
+      await pageCall('select_sampler_key', 'selectSamplerKey', { key: key - 1, project, verify: true }, T_FAST);
+      return { ok: true, key };
+    },
+  },
+  {
+    name: 'read_sampler_key',
+    description: 'Read the assigned sound, playback mode, trim, loop, and tone settings of one SAMPLER key from the device.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['key'], properties: {
+      key: { type: 'integer', minimum: 1, maximum: 7 }, project: PROJECT_PROP,
+    } },
+    handler: async (a) => {
+      const key = int(a.key, 'key', 1, 7);
+      const project = a.project === undefined ? undefined : int(a.project, 'project', 1, 8) - 1;
+      return { ok: true, key, ...await pageCall('read_sampler_key', 'readSamplerKey', { key: key - 1, project }, T_FAST) };
+    },
+  },
+  {
+    name: 'save_temporary_project',
+    description: 'Save a temporary restore point on the SEQTRAK for the specified active, stopped project. Replaces the existing temporary restore point. It is cleared when switching projects or powering off. This is the same action as Studio’s “在真机暂存”.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['project'], properties: { project: PROJECT_PROP } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8);
+      await pageCall('save_temporary_project', 'saveTemporaryProject', { project: project - 1 }, T_MED);
+      return { ok: true, project, temporarySaved: true };
+    },
+  },
+  {
+    name: 'restore_temporary_project',
+    description: 'Restore the single temporary restore point on the active, stopped SEQTRAK and read the project back. This replaces newer device edits. Use only when the user explicitly requests restoring this project.',
+    inputSchema: { type: 'object', additionalProperties: false, required: ['project'], properties: { project: PROJECT_PROP } },
+    handler: async (a) => {
+      const project = int(a.project, 'project', 1, 8);
+      await pageCall('restore_temporary_project', 'restoreTemporaryProject', { project: project - 1 }, T_FILES);
+      return { ok: true, project, restored: true, readBack: true };
+    },
+  },
+  {
+    name: 'read_wifi_status',
+    description: 'Check whether the SEQTRAK is on a Wi-Fi network. Returns the network name and device address if present. This does not change network settings or enter content transfer mode.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+    handler: async () => {
+      const result = await pageCall('read_wifi_status', 'readWifiStatus', {}, T_FAST);
+      return { ok: true, connected: !!result, ...result };
     },
   },
   {

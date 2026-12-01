@@ -34,7 +34,6 @@
     menu = h('div', { class: 'arrangement-edit-menu', role: 'menu', 'aria-label': label });
     const actions = Array.isArray(commands) ? commands : [
       { name: '编辑这格', run: commands.edit },
-      { name: '试听', run: commands.audition },
       { name: '编辑旋钮变化…', run: commands.motion },
       { name: '向前移一格', run: commands.moveEarlier },
       { name: '向后移一格', run: commands.moveLater },
@@ -132,7 +131,7 @@
       future.length = 0;
       changed();
     }
-    async function apply(run) {
+    async function apply(run, propagate = false) {
       if (busy) return false;
       busy = true;
       const context = generation;
@@ -143,16 +142,16 @@
         finish?.();
         return true;
       }
-      catch (error) { UI.error(error.message); return false; }
+      catch (error) { if (propagate) throw error; UI.error(error.message); return false; }
       finally { busy = false; changed(); }
     }
-    function move(from, to, backwards) {
+    function move(from, to, backwards, propagate) {
       const entry = from.at(-1);
       if (!entry) return false;
       return apply(async function () {
         await entry.write(backwards ? entry.before : entry.after, backwards ? entry.after : entry.before);
         return function () { from.pop(); to.push(entry); entry.onReplay?.(backwards); };
-      });
+      }, propagate);
     }
     return {
       busy: function () { return busy; },
@@ -170,8 +169,8 @@
         return entry ? () => record(entry) : null;
       }),
       record,
-      undo: function () { return move(past, future, true); },
-      redo: function () { return move(future, past, false); },
+      undo: function (propagate) { return move(past, future, true, propagate); },
+      redo: function (propagate) { return move(future, past, false, propagate); },
       reconcile: function (matches) {
         if (busy) return false;
         if (matches(past.at(-1), true)) future.push(past.pop());
@@ -250,8 +249,8 @@
       ['Shift 拖拽空白', '在钢琴卷帘框选音符'], [bindings.paste[1], '粘贴到光标处']
     ];
     rows.push([bindings.copy[1], '复制'], [bindings.duplicate[1], '重复'], [bindings.remove[1], arrangement ? '移除所选卡片或段落' : '删除'],
-      [historyKeys.undo, '撤销'], [historyKeys.redo, '重做'], ['空格', '播放或停止'],
-      ['拖时间尺', '选择试听范围'], ['Esc', '清除试听选区'], ['Shift+空格', '试听或停止']);
+      [historyKeys.undo, '撤销'], [historyKeys.redo, '重做'], ['空格', '让真机播放或停止'],
+      ['拖时间尺', arrangement ? '选中小节，从所在段落播放' : '标记要看的格子'], ['Esc', '清除时间选区']);
     UI.$('editShortcutsTitle').textContent = (arrangement ? '编排' : '音序') + '快捷键';
     UI.$('editShortcutsList').replaceChildren(...rows.flatMap(([key, action]) => {
       const value = h('dd');

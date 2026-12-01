@@ -175,7 +175,9 @@
     'changeSound', 'readEffect', 'setEffect', 'clearEffect', 'switchProject', 'readProjectSynth', 'setDeviceSetting', 'setMidiOutput', 'setMetronome', 'setOctave', 'setDrumStepDetail',
     'setDrumKitStep', 'setDrumKitMute', 'changeDrumKitSound', 'copyPattern', 'editPatternRange', 'readSong', 'writeSong', 'playSong', 'selectSongScene', 'readContentCatalog', 'readMediaLibrary',
     'setStepPage', 'showStepWindow', 'setSoundPage', 'setKey', 'setScale', 'setRecordQuantize', 'setLaunchQuantize', 'setSongRepeat', 'setSongHold',
-    'setSamplerPlaybackMode', 'setSamplerEdit', 'setSamplerTone', 'setSamplerMute', 'setMasterVolume', 'setPatternLength', 'clearDrumLockAt', 'setRecording', 'preview'
+    'setSamplerPlaybackMode', 'setSamplerEdit', 'setSamplerTone', 'setSamplerMute', 'setMasterVolume', 'setPatternLength', 'clearDrumLockAt', 'setRecording', 'preview',
+    'saveTemporaryProject', 'restoreTemporaryProject', 'playPattern', 'setPanelMode', 'clearDrumLocks',
+    'readTrackSound', 'saveTrackSound', 'selectSamplerKey', 'readSamplerKey', 'readWifiStatus', 'previewDrumStep', 'previewTrackSound'
   ];
 
   function makeId() { return 'page-' + Math.random().toString(36).slice(2, 10); }
@@ -296,6 +298,14 @@
           });
         }
         if (cmd.method === 'previewArrangement') return window.UI.previewArrangement(cmd.args || {});
+        var soundHistory = window.UI?.soundHistory, args = cmd.args || {};
+        if (soundHistory) {
+          if (cmd.method === 'setParam') return soundHistory.applyParameter(args);
+          if (cmd.method === 'setEffect') return soundHistory.effect(args);
+          if (cmd.method === 'changeSound' || cmd.method === 'changeDrumKitSound') return soundHistory.sound(args, cmd.method === 'changeDrumKitSound');
+          if (cmd.method === 'replaySoundHistory') return soundHistory.replay(args.action, args);
+          if (cmd.method === 'readSoundHistory') return { project: st.model.project, undo: soundHistory.undoLabel(), redo: soundHistory.redoLabel() };
+        }
         var fn = st[cmd.method];
         if (typeof fn !== 'function') throw new Error('ST.' + cmd.method + '() is not implemented by this page.');
         return fn.call(st, cmd.args || {});

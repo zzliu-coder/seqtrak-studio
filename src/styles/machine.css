@@ -101,6 +101,7 @@
 .machine-tools{width:calc(100% * 1603 / 1661);max-width:calc(1450px * 1603 / 1661);margin-inline:auto}
 .machine-toolbar,.machine-utilities{display:flex;align-items:center;gap:8px}
 .machine-toolbar{justify-content:space-between;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--rule)}
+.studio-version{margin-inline-start:auto;font-size:11px;color:var(--ink2);font-variant-numeric:tabular-nums}
 .machine-tool{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:4px 8px;border:1px solid transparent;border-radius:4px;background:none;font-size:12px;font-weight:650;color:var(--ink2);white-space:nowrap}
 .machine-tool[hidden]{display:none}
 .machine-tool svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}

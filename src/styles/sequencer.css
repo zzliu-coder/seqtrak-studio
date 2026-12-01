@@ -97,8 +97,8 @@
   border:1px solid var(--selection-edge);border-radius:6px;pointer-events:none;z-index:2;
 }
 .cell.edit-cursor{border-inline-start:3px solid var(--selection-edge)}
-.cell .v,.cell .g{position:absolute;left:4px;bottom:5px;height:2px;max-width:calc(100% - 8px);background:var(--step-light);opacity:.85}
-.cell .motion-mark{position:absolute;left:50%;bottom:5px;width:30%;height:2px;transform:translateX(-50%);background:var(--lock-light)}
+.cell .v{position:absolute;left:4px;bottom:5px;height:2px;max-width:calc(100% - 8px);background:var(--step-light);opacity:.85}
+.cell .motion-mark{position:absolute;top:5px;right:5px;width:4px;height:4px;border-radius:50%;background:var(--lock-light)}
 .cell .c{position:absolute;right:5px;top:4px;font-size:9px;color:#e4fbff}
 .grow.sep{margin-top:5px;padding-top:6px;border-top:1px solid var(--rule)}
 .grow.mutedrow .cells{opacity:.55}
@@ -203,7 +203,7 @@
 .seq-workspace-line{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
 #auditionTransport{margin-inline-start:auto}
 .audition-tools{display:flex;align-items:center;gap:4px}
-.audition-tools[hidden]{display:none}
+.audition-tools[hidden],.audition-tools [hidden]{display:none}
 .audition-tools .btn{min-height:29px;padding:3px 9px;white-space:nowrap;letter-spacing:0;background:var(--panel)}
 .audition-tools .btn:is(:hover,:focus-visible),.audition-tools .btn[aria-pressed="true"]{background:var(--warm);color:var(--warm-ink)}
 .audition-repeat{display:grid;place-items:center;width:29px;padding-inline:5px!important}
@@ -233,7 +233,6 @@
 .hdr .audition-ruler .count{padding-block:4px}
 .audition-ruler .audition-unavailable{opacity:.48;cursor:default}
 .audition-ruler .audition-selected{background:var(--warm);color:var(--warm-ink);box-shadow:inset 0 -2px var(--selection-edge)}
-.audition-ruler .audition-now::after{content:"";position:absolute;z-index:2;top:0;bottom:0;left:var(--audition-phase);width:2px;background:var(--acc);pointer-events:none}
 .seq-modes{width:max-content}
 .seq-modes button{min-width:68px}
 #editShortcuts{display:inline-flex;align-items:center;gap:5px;min-height:29px;padding:3px 8px;letter-spacing:0;color:var(--ink2)}
@@ -424,7 +423,6 @@
 .scene-bars{display:grid;background:var(--panel2)}
 .scene-bar{cursor:col-resize;min-width:0;overflow:clip visible;text-align:center;font:11px/24px var(--mono);color:var(--ink2);border-inline-end:1px solid var(--rule2)}
 .scene-bar:last-child{border-inline-end:0}
-.scene-board .audition-now::after{height:calc(var(--bar-height) + var(--scene-height) + 11 * var(--lane-height));bottom:auto;z-index:3}
 .scene-header{display:flex;align-items:center;gap:3px;min-width:0;padding-inline:7px;background:var(--panel2)}
 .scene-header:has(.scene-name[aria-pressed="true"]){background:var(--warm);box-shadow:inset 0 2px var(--selection-edge);color:var(--warm-ink)}
 .scene-name{flex:1 1 0;align-self:stretch;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;background:none;border:0;padding:0 2px;color:inherit;font-size:12px;font-weight:700}

@@ -410,8 +410,8 @@
           play.textContent = symbol;
           play.setAttribute('aria-label', (isPlaying ? '停止 ' : '试听 ') + row.name);
         }
-        var hint = unavailable ? (!ST.isDuplex() ? '连接真机后可试听' : !library.stopped() || M.busy ? '停播并等同步结束后可试听' :
-          row.source === 'factory' ? '先应用到轨道或琴键，再用真机试听' : '刷新真机素材后可试听') : '';
+        var hint = unavailable ? (!ST.hasUsbMidi() ? '用 USB 连接真机后可试听' : !library.stopped() || M.busy ? '停播并等同步结束后可试听' :
+          !library.usable(row) ? '刷新真机素材后可试听' : '这份素材暂无真机原音试听') : '用真机试听原音色';
         if (hint !== play.title) play.title = hint;
         if (unavailable && !play.hasAttribute('aria-disabled')) play.setAttribute('aria-disabled', 'true');
         else if (!unavailable) play.removeAttribute('aria-disabled');
@@ -578,7 +578,6 @@
     if (event.detail === 'library') { page.render(); requestCatalog(false); }
   });
   library.on(paint);
-  audition.factoryReady.then(paintDevice);
   ST.on(function (event) {
     var visible = $('tab-library').classList.contains('on') || pickerOpen();
     if (event.type === 'progress') {

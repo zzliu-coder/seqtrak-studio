@@ -287,6 +287,218 @@
   }
   function cc(ch, c, v) { return tx([0xB0 | ch, c & 127, v & 127]); }
   var mixer = window.createSeqtrakMixer(model, param, changed);
+  function trackParameterAddress(track, control) {
+    var mix = mixer.controls.find(function (item) { return item.cc === control; });
+    if (mix) return [mix.track[0], mix.track[1] + track, mix.track[2]];
+    return control === 5 && track < 10 && isNote(track) ? [0x31, 0x10 + track, 0x1F] : null;
+  }
+  async function readTrackParameter(address) {
+    var reply = await readParam(address);
+    if (reply.length !== 1) throw new Error('未读到完整的轨道参数');
+    return reply[0];
+  }
+  var soundBufferReceiver, auditionInProgress = false;
+  function readSoundBuffer(track) {
+    return new Promise(function (resolve, reject) {
+      var frames = [];
+      var expected = [[0x11, 2, track], [0, 0x7F, 0]];
+      for (var block = 0; block <= 4; block++) expected.push([0x31, block * 16 + track, 0]);
+      if (isNote(track) && track < 10) expected.push([0x31, 0x50 + track, 0]);
+      if (track === 9) {
+        expected.push([0x48, track, 0]);
+        for (var operator = 0; operator < 4; operator++) expected.push([0x49, operator * 16 + track, 0]);
+      } else {
+        for (var kind of [0x41, 0x42]) for (var element = 0; element < 8; element++) expected.push([kind, element * 16 + track, 0]);
+      }
+      if (track === 10) for (var key = 0; key < 7; key++) expected.push([0x50, key * 16 + track, 0]);
+      expected.push([0x12, 2, track]);
+      var timer = setTimeout(function () {
+        soundBufferReceiver = null;
+        reject(new Error('未读到完整的真机音色设置'));
+      }, 1800);
+      soundBufferReceiver = function (frame) {
+        if (frame[1] !== 0x43 || frame[2] !== 0 || frame[4] !== 0x1C || frame[7] !== 0x0C) return;
+        var address = expected[frames.length];
+        if (!address.every((value, index) => frame[8 + index] === value)) return;
+        if ((frame[5] * 128 + frame[6]) !== frame.length - 9 || frame.slice(7, -1).reduce((sum, value) => sum + value, 0) % 128) return;
+        frames.push(frame);
+        if (frames.length === expected.length) {
+          clearTimeout(timer);
+          soundBufferReceiver = null;
+          resolve(frames);
+        }
+      };
+      tx([0xF0, 0x43, 0x20, 0x7F, 0x1C, 0x0C, 0x11, 2, track, 0xF7], true);
+    });
+  }
+  async function restoreSoundBuffer(track, frames) {
+    for (var frame of frames) {
+      if (!tx(frame, true)) throw new Error('真机连接断开，请核对音色设置');
+      await sleep(12);
+    }
+    var restored = await readSoundBuffer(track);
+    if (!sameSoundBuffer(restored, frames)) throw new Error('未能确认音色设置已恢复');
+  }
+  function sameSoundBuffer(a, b) {
+    return a.length === b.length && a.every((frame, index) => frame.join() === b[index].join());
+  }
+  async function withAudition(run) {
+    auditionInProgress = true;
+    try { return await run(); }
+    finally { auditionInProgress = false; }
+  }
+  function previewWait(ms, signal) {
+    if (!signal) return sleep(ms);
+    if (signal.aborted) return Promise.resolve();
+    return new Promise(function (resolve) {
+      var timer = setTimeout(finish, ms);
+      function finish() {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      }
+      signal.addEventListener('abort', finish, { once: true });
+    });
+  }
+  // Sound Common offsets in Yamaha's MIDI Data Table. Mixer controls already own their addresses.
+  var drumPreviewOffsets = { 25: 0x1C, 73: 0x2C, 75: 0x2D, 74: 0x36, 71: 0x37, 20: 0x4D, 21: 0x48 };
+  var substepTicks = [[0], [0, 60], [0, 80, 160], [0, 40, 80], [0, 30, 60, 90]];
+
+  function sequenceScore(source, { start, end, tracks, note, tickOffset }) {
+    var duration = (end - start) * 120, events = [], controls = new Map();
+    var timing = (step, offset) => Math.max(0, (step - start) * 120 + (step % 2 ? model.swing : 0) + offset);
+    for (var step = start; step < end; step++) events.push({ at: (step - start) * 120, step });
+    for (var { track, pattern } of tracks) {
+      var length = source.len[track][pattern] || 16;
+      if (isDrum(track)) {
+        var drum = source.drum[track][pattern], details = source.drumDetails[track][pattern], trackControls = new Set();
+        for (var step = start; step < end; step++) {
+          var cell = step % length, vel = drum[cell];
+          if (vel == null) continue;
+          var detail = details[cell] || {}, hit = { probability: detail.probability || 0 };
+          var locks = new Map(drumLocks.filter(lock => detail[lock.key] != null)
+            .map(lock => [lock.code, detail[lock.key]]));
+          var offsets = substepTicks[detail.substep] ?? substepTicks[0];
+          for (var offset of offsets) {
+            var at = timing(step, (detail.microTiming || 0) + offset);
+            if (at >= duration) continue;
+            events.push({ at, track, note: DRUM_NOTE, vel, gate: 120, locks, hit });
+            for (var control of locks.keys()) trackControls.add(control);
+          }
+        }
+        if (trackControls.size) controls.set(track, trackControls);
+      } else {
+        for (var entry of source.notes[track][pattern] || []) {
+          if (entry.step >= length || (note != null && (entry.note !== note || (tickOffset != null && (entry.tickOffset || 0) !== tickOffset)))) continue;
+          var first = entry.step + Math.max(0, Math.ceil((start - entry.step) / length)) * length;
+          for (var step = first; step < end; step += length) {
+            var at = timing(step, entry.tickOffset || 0);
+            if (at < duration) events.push({ at, track, note: entry.note, vel: entry.vel, gate: entry.gate || 120 });
+          }
+        }
+      }
+    }
+    events.sort((a, b) => a.at - b.at);
+    return { duration, events, controls };
+  }
+
+  function previewSequenceRange({ project = model.project, start, end, tracks, note, tickOffset, repeat, signal, onStep }) {
+    return queue(() => withAudition(async function () {
+      if (signal?.aborted) return;
+      requireStoppedProject(project);
+      if (!model.transportKnown || model.busy) throw new Error('请先同步真机工程再播放选区');
+      var panel = panelReadback, source = P();
+      if (tracks.some(({ track }) => isDrum(track) ? !source.drumLoaded : !source.synthLoaded)) {
+        throw new Error('请先从机器读取音序再播放选区');
+      }
+      var { duration, events, controls } = sequenceScore(source, { start, end, tracks, note, tickOffset });
+      var singleCell = end === start + 1 && tracks.length === 1;
+      var notes = events.filter(event => event.track != null);
+      if (singleCell && !notes.length) throw new Error(isDrum(tracks[0].track) ? '这一格没有鼓点' : '这一格没有要试听的音符');
+      var states = new Map();
+      await Promise.all(Array.from(controls, async ([track, codes]) => {
+        var values = await Promise.all(Array.from(codes, async code => {
+          var address = trackParameterAddress(track, code) ?? [0x31, 0x10 + track, drumPreviewOffsets[code]];
+          var base = await readTrackParameter(address);
+          return [code, { address, base, current: base }];
+        }));
+        states.set(track, new Map(values));
+      }));
+      requireStoppedProject(project);
+      if (panel !== panelReadback) throw new Error('真机连接已切换');
+      var active = new Map();
+      function release(key, voice) {
+        clearTimeout(voice.timer);
+        if (panel === panelReadback && model.project === project) ST.noteOff(voice);
+        active.delete(key);
+      }
+      var connectedToTarget = () => panel === panelReadback && model.project === project && midi.isDuplex();
+      try {
+        var cycleStart = performance.now();
+        do {
+          var ms = 60000 / (model.bpm * 480), looping = repeat?.(), decisions = new Map(), tail = duration * ms;
+          for (var event of events) {
+            var delay = cycleStart + event.at * ms - performance.now();
+            if (delay > 0) await previewWait(delay, signal);
+            if (signal?.aborted || !connectedToTarget() || model.playing || model.recording) break;
+            var { track, note: pitch, locks, hit } = event;
+            if (track == null) {
+              onStep?.(event.step);
+              for (var [key, voice] of active) {
+                if (model.solo >= 0 ? model.solo !== voice.track : model.tracks[voice.track].muted) release(key, voice);
+              }
+              continue;
+            }
+            if (model.solo >= 0 ? model.solo !== track : model.tracks[track].muted) continue;
+            var keys = track === 10 ? SAMPLER_NOTES : isDrumKit(track) ? DRUMKIT_NOTES : null;
+            if (keys && keyMute(track, keys.indexOf(pitch))) continue;
+            if (hit?.probability && !singleCell) {
+              if (!decisions.has(hit)) decisions.set(hit, Math.random() < (8 - hit.probability) / 8);
+              if (!decisions.get(hit)) continue;
+            }
+            for (var [code, state] of states.get(track) || []) {
+              var value = locks?.get(code) ?? state.base;
+              if (value === state.current) continue;
+              if (!cc(track, code, value)) throw new Error('真机连接断开');
+              state.current = value;
+            }
+            var key = track * 128 + pitch;
+            if (active.has(key)) release(key, active.get(key));
+            ST.noteOn({ track, note: pitch, vel: event.vel });
+            const sounding = { track, note: pitch }, voiceKey = key;
+            var gate = hit && singleCell && !looping ? 360 : clamp(event.gate * ms, 1, 1200);
+            if (singleCell && !looping) tail = Math.max(tail, event.at * ms + gate);
+            sounding.timer = setTimeout(() => release(voiceKey, sounding), gate);
+            active.set(key, sounding);
+          }
+          if (!connectedToTarget() || model.playing || model.recording || signal?.aborted) break;
+          var remaining = cycleStart + tail - performance.now();
+          if (remaining > 0) await previewWait(remaining, signal);
+          cycleStart += tail;
+          for (var [key, voice] of active) release(key, voice);
+        } while (!signal?.aborted && connectedToTarget() && !model.playing && !model.recording && repeat?.());
+      } finally {
+        onStep?.(-1);
+        for (var [key, voice] of active) release(key, voice);
+        for (var values of states.values()) {
+          for (var state of values.values()) {
+            if (state.current === state.base) continue;
+            if (!connectedToTarget() || !param(state.address, [state.base])) throw new Error('试听后连接已切换，请核对轨道参数');
+          }
+        }
+      }
+      return notes;
+    }));
+  }
+  async function loadTrackPreset(track, channel, bank, program) {
+    cc(channel, 0, track === 10 ? 62 : 63);
+    cc(channel, 32, bank);
+    tx([0xC0 | channel, program]);
+    cc(channel, 32, bank);
+    await sleep(100);
+    var actual = await ST.readTrackSound({ track, key: channel });
+    if (actual.bank !== bank || actual.program !== program) throw new Error('此编号没有可用音色');
+  }
   var effects = window.createSeqtrakEffects(model, readParam, param, sleep);
   var samplerTrim = window.createSeqtrakSamplerTrim(readParam, param, req, sleep);
   var samplerTone = window.createSeqtrakSamplerTone(readParam, param, req, sleep);
@@ -367,6 +579,7 @@
     var d = e.data, s = d[0];
     if (s === 0xF0) {
       var a = Array.prototype.slice.call(d);
+      soundBufferReceiver?.(a);
       transfer.receive(a);
       if (a[1] === 0x7E && a[3] === 0x06 && a[4] === 0x02 && a[5] === 0x43) {
         model.osVersion = (1 + (a[10] || 0) / 10).toFixed(1); changed('ident'); return;
@@ -1640,7 +1853,7 @@
         })
       };
     },
-    play: function (args) { if (model.busy) throw new Error('请等工程同步完成再播放'); model.playing = true; clock.count = clock.last = 0; clock.startAt = performance.now(); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [1]); return { playing: true }; },
+    play: function (args) { if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再播放'); model.playing = true; clock.count = clock.last = 0; clock.startAt = performance.now(); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [1]); return { playing: true }; },
     stop: function (args) { model.playing = false; model.pendingScene = null; clearPendingPatterns(); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [0]); return { playing: false }; },
     setBpm: function (args) {
       var online = sendProjectEdit(args);
@@ -1892,6 +2105,7 @@
       need();
       if (!projectKnown || model.busy) throw new Error('请等工程同步完成');
       var track = args.track, key = args.key, project = model.project, address = drumKitAddress(track, key);
+      if (args.project != null && args.project !== project) throw new Error('工程已切换，请重新读取');
       var values = await Promise.all([readParam([0x18, address, 0]), readParam([0x18, address, 2])]);
       if (project !== model.project) throw new Error('工程已切换，请重新读取');
       if (values[0].length !== 2) throw new Error('未读到琴键音色');
@@ -1934,10 +2148,18 @@
     },
     clearDrumLocks: function (args) {
       if (model.busy) throw new Error('请等待工程同步结束');
-      var t = clamp(args.track, 0, 6), p = curPat(t);
+      var t = clamp(args.track, 0, 6), p = args.pattern ?? curPat(t), project = args.project ?? model.project;
       var lock = drumLocks.find(function (entry) { return entry.key === args.field; });
       if (!isDrum(t) || !lock) throw new Error('请选择普通鼓轨的参数锁');
-      if (sendOr(args)) param([0x77, 0, 0], [t, p, 1, lock.code, 0, 0]);
+      if (sendOr(args)) {
+        return editPatternImage(project, '清除整段 Pattern 参数锁', function (img) {
+          var content = img.readDrumPattern(t, p);
+          if (!content) throw new Error('指定 Pattern 不是普通鼓轨');
+          var steps = Object.keys(content.details).filter(step => content.details[step][lock.key] != null);
+          steps.forEach(step => img.clearDrumLock(t, p, +step, lock));
+          return { track: t, pattern: p, cleared: steps.length, unchanged: !steps.length };
+        });
+      }
       clearCachedLock(t, p, lock.key);
       changed(lock.key, { src: 'page', track: t });
     },
@@ -2260,6 +2482,7 @@
       return { solo: t };
     },
     setParam: function (args) {
+      if (auditionInProgress) throw new Error('请等试听完成再改参数');
       var online = sendProjectEdit(args);
       var t = clamp(args.track, 0, 10), c = clamp(args.cc, 1, 127), v = clamp(args.value, 0, 127);
       if (c === 32) throw new Error('CC32 不能单独发送');
@@ -2267,6 +2490,33 @@
       changed('cc', { src: 'page', track: t, cc: c });
       if (online) cc(t, c, v);
       return { track: t, cc: c, value: v };
+    },
+    readTrackParameter: function ({ track, cc: control }) {
+      var address = trackParameterAddress(track, control);
+      return address ? readTrackParameter(address) : null;
+    },
+    setSoundParameterWithHistory: function ({ project, track, cc: control, value }) {
+      return queue(async function () {
+        requireStoppedProject(project);
+        var previous = model.tracks[track].cc[control], before = await readSoundBuffer(track);
+        requireStoppedProject(project);
+        ST.setParam({ track, cc: control, value });
+        var after = await readSoundBuffer(track);
+        if (project !== model.project) throw new Error('工程已切换，请重新读取参数');
+        return { before: { frames: before, value: previous }, after: { frames: after, value }, changed: !sameSoundBuffer(before, after) };
+      });
+    },
+    replaySoundParameter: function ({ project, track, cc: control, state, expected }) {
+      return queue(async function () {
+        requireStoppedProject(project);
+        var current = await readSoundBuffer(track);
+        if (!sameSoundBuffer(current, expected.frames)) throw new Error('真机音色设置已有变化，请按当前值重新编辑');
+        requireStoppedProject(project);
+        await restoreSoundBuffer(track, state.frames);
+        if (state.value == null) delete model.tracks[track].cc[control];
+        else model.tracks[track].cc[control] = state.value;
+        changed('cc', { src: 'page', track, cc: control });
+      });
     },
     mixer: mixer,
     changeTrackType: function (args) {
@@ -2352,6 +2602,18 @@
     },
     selectSamplerKey: function (args) {
       var key = clamp(args.key, 0, 6);
+      if (args.verify) {
+        var project = args.project ?? model.project;
+        return queue(async function () {
+          needDuplex();
+          if (!projectKnown || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
+          var address = [1, 0x10, 0x28];
+          param(address, [key]);
+          await sleep(65);
+          if ((await readParam(address))[0] !== key || model.project !== project) throw new Error('真机未选中目标琴键');
+          return { key };
+        });
+      }
       model.samplerKey = key;
       if (sendOr(args)) param([1, 0x10, 0x28], [key]);
       changed('samplerKey', { src: 'page' });
@@ -2382,11 +2644,12 @@
     readTrackSound: async function (args) {
       need();
       var t = args.track;
-      if (isDrumKit(t)) throw new Error('DrumKit 请按琴键选择音色');
+      if (isDrumKit(t)) return ST.readDrumKitSound(args);
       var key = t === 10 ? clamp(args.key ?? model.samplerKey, 0, 6) : t;
       if (model.busy) throw new Error('请等工程同步完成');
       if (!projectKnown) await readParam([1, 0x10, 0x15]);
       var project = model.project, slots = t === 10 ? model.samplerSounds : null;
+      if (args.project != null && args.project !== project) throw new Error('工程已切换，请重新读取');
       var previous = slots ? slots[key] : model.tracks[t].sound, offset = slots ? 0x44 : 0x33;
       var reads = [readParam([1, 0x10 + key, offset]), readParam([1, 0x10 + key, offset + 2])];
       if (slots) reads.push(readParam([0x41, (key << 4) | 0x0A, 8]).catch(function () { return []; }));
@@ -2419,8 +2682,18 @@
     setSamplerTone: function (args) {
       return editSamplerKey(args, samplerTone);
     },
-    saveTrackSound: function ({ track = model.selectedTrack } = {}) {
-      var project = model.project;
+    readSamplerKey: function ({ key, project = model.project }) {
+      return queue(async function () {
+        needDuplex();
+        if (!projectKnown || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
+        var sound = await ST.readTrackSound({ track: 10, key, project });
+        var trim = await samplerTrim.read(key);
+        var tone = trim.endFrame > 0 ? await samplerTone.read(key) : null;
+        if (model.project !== project) throw new Error('工程已切换，请重新读取琴键');
+        return { sound, trim, tone };
+      });
+    },
+    saveTrackSound: function ({ track = model.selectedTrack, project = model.project } = {}) {
       return queue(async function () {
         requireStoppedProject(project);
         if (!Number.isInteger(track) || track < 0 || track > 9 || isDrumKit(track)) throw new Error('请选择普通鼓轨或合成器轨');
@@ -2444,16 +2717,14 @@
       });
     },
     changeSound: async function (args) {
+      if (auditionInProgress) throw new Error('请等素材试听完成再更换音色');
       var t = clamp(args.track, 0, 10), b = clamp(args.bank, 0, 47), pg = clamp(args.program, 0, 127);
       if (isDrumKit(t)) throw new Error('DrumKit 请按琴键选择音色');
       var channel = t === 10 ? clamp(args.key ?? model.samplerKey, 0, 6) : t;
       if (t === 10 && (b > 11 || b === 11 && pg > 71)) throw new Error('采样编号超出范围');
       if (sendOr(args)) {
         if (model.busy) throw new Error('请等工程同步完成');
-        cc(channel, 0, t === 10 ? 62 : 63); cc(channel, 32, b); tx([0xC0 | channel, pg]); cc(channel, 32, b);
-        await sleep(100);
-        var actual = await ST.readTrackSound({ track: t, key: channel });
-        if (actual.bank !== b || actual.program !== pg) throw new Error('此编号没有可用音色');
+        await loadTrackPreset(t, channel, b, pg);
         if (t === 10) { samplerTrim.refresh(channel); samplerTone.refresh(channel); }
       } else {
         if (t === 10) model.samplerSounds[channel] = { bank: b, program: pg };
@@ -2463,7 +2734,7 @@
       return Object.assign({ track: t }, t === 10 ? model.samplerSounds[channel] : model.tracks[t].sound);
     },
     switchProject: async function (args) {
-      if (model.busy) throw new Error('请等工程同步完成再切换');
+      if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再切换');
       var p = clamp(args.project, 0, 7);
       if (sendOr(args)) {
         await selectDeviceProject(p);
@@ -2665,9 +2936,9 @@
         return withWifiContent(confirmConnection, false);
       });
     },
-    saveTemporaryProject: function () {
-      var project = model.project;
+    saveTemporaryProject: function ({ project = model.project } = {}) {
       return queue(async function () {
+        if (!model.transportKnown || model.busy) throw new Error('请先同步当前工程状态');
         requireStoppedProject(project);
         await panelCommand(function () { param([1, 0x10, 0x26], [1]); }, [1, 0x10, 0x2E],
           function (data) { return data.length === 1 && data[0] === 5; });
@@ -2676,9 +2947,10 @@
         return { project: project };
       });
     },
-    restoreTemporaryProject: function () {
-      var project = model.project, label = '恢复真机暂存';
+    restoreTemporaryProject: function ({ project = model.project } = {}) {
+      var label = '恢复真机暂存';
       return queue(async function () {
+        if (!model.transportKnown || model.busy) throw new Error('请先同步当前工程状态');
         requireStoppedProject(project);
         var io = projectIO(project, label);
         return io.run(async function () {
@@ -2997,8 +3269,7 @@
         });
       });
     },
-    playPattern: function () {
-      var project = model.project;
+    playPattern: function ({ project = model.project } = {}) {
       return queue(async function () {
         needDuplex();
         if (!projectKnown || !model.transportKnown || model.project !== project || model.playing ||
@@ -3069,12 +3340,67 @@
         return model.mode === 2 ? setDeviceMode(model.sceneLoop ? 0 : 2, !model.sceneLoop) : setDeviceMode(2, false);
       });
     },
+    setPanelMode: function ({ mode, project = model.project }) {
+      return queue(async function () {
+        if (!model.transportKnown || model.busy) throw new Error('请先同步当前工程状态');
+        requireStoppedProject(project);
+        await setDeviceMode(mode === 'mixer' ? 1 : mode === 'pattern' ? 0 : 2, mode === 'scene');
+        return { mode };
+      });
+    },
 
     /* ---------- extras for the UI ---------- */
     noteOn: function (args) { var t = clamp(args.track, 0, 10); if (midi.isConnected()) tx([0x90 | t, clamp(args.note, 0, 127), clamp(args.vel || 100, 1, 127)]); },
     noteOff: function (args) { var t = clamp(args.track, 0, 10); if (midi.isConnected()) tx([0x80 | t, clamp(args.note, 0, 127), 0]); },
+    isAuditioning: function () { return auditionInProgress; },
+    previewSequenceRange: previewSequenceRange,
+    previewDrumStep: async function ({ project = model.project, track, pattern = curPat(track), step }) {
+      if (!isDrum(track)) throw new Error('请选择普通鼓轨');
+      if (step >= P().len[track][pattern]) throw new Error('这一格没有鼓点');
+      var [first] = await previewSequenceRange({ project, tracks: [{ track, pattern }], start: step, end: step + 1 });
+      return { track, pattern, step, velocity: first.vel,
+        locks: drumLocks.filter(lock => first.locks.has(lock.code)).map(lock => lock.key), restored: true };
+    },
+    previewNoteStep: async function ({ project = model.project, track, pattern = curPat(track), step, note, tickOffset }) {
+      if (!(isNote(track) || isDrumKit(track))) throw new Error('请选择琴键轨道');
+      if (step >= P().len[track][pattern]) throw new Error('这一格没有要试听的音符');
+      var notes = await previewSequenceRange({ project, tracks: [{ track, pattern }], start: step, end: step + 1, note, tickOffset });
+      return { track, pattern, step, notes: [...new Set(notes.map(event => event.note))] };
+    },
+    previewTrackSound: function ({ project, track, key, bank, program }) {
+      return queue(() => withAudition(async function () {
+        requireStoppedProject(project);
+        if (!model.transportKnown || model.busy || isDrumKit(track) || !ST.hasUsbMidi()) throw new Error('请用 USB 连接真机并停播后试听素材');
+        var sampler = track === 10, channel = sampler ? key ?? model.samplerKey : track;
+        var panel = panelReadback;
+        var before = await ST.readTrackSound({ project, track, key: channel });
+        if (sampler && before.bank * 128 + before.program >= 1480) throw new Error('这个琴键上有机身临时采样。请选一个其他琴键来试听');
+        var frames = await readSoundBuffer(track);
+        var mix = [10, 7].map(control => trackParameterAddress(track, control));
+        var [pan, volume] = await Promise.all(mix.map(readTrackParameter));
+        requireStoppedProject(project);
+        if (panel !== panelReadback) throw new Error('真机连接已切换');
+        try {
+          await loadTrackPreset(track, channel, bank, program);
+          requireStoppedProject(project);
+          cc(track, 10, 64);
+          cc(track, 7, 100);
+          await sleep(65);
+          await ST.preview({ track, note: sampler ? SAMPLER_NOTES[channel] : DRUM_NOTE, ms: sampler ? 850 : 420 });
+        } finally {
+          if (panel !== panelReadback || !midi.isDuplex()) throw new Error('试听后连接已切换，请核对轨道音色');
+          await loadTrackPreset(track, channel, before.bank, before.program);
+          cc(track, 10, pan);
+          cc(track, 7, volume);
+          await restoreSoundBuffer(track, frames);
+          var restored = await Promise.all(mix.map(readTrackParameter));
+          if (restored[0] !== pan || restored[1] !== volume) throw new Error('未能确认轨道音量和声像已恢复');
+        }
+        return { restored: true };
+      }));
+    },
     preview: async function (args) {
-      if (!midi.isConnected()) return;
+      if (!midi.isConnected() || args.signal?.aborted) return;
       var t = clamp(args.track, 0, 10), n = args.note ?? DRUM_NOTE;
       if (args.key != null) {
         var keys = t === 10 ? SAMPLER_NOTES : isDrumKit(t) ? DRUMKIT_NOTES : null;
@@ -3082,13 +3408,14 @@
         n = keys[args.key];
       }
       ST.noteOn({ track: t, note: n, vel: args.vel });
-      await sleep(args.ms || 180);
+      await previewWait(args.ms || 180, args.signal);
       ST.noteOff({ track: t, note: n });
       return { note: n };
     },
     setRecording: async function (args) {
       need();
       var on = !!args.on, project = model.project, track = model.selectedTrack, address = [1, 0x10, 0x21];
+      if (on && auditionInProgress) throw new Error('请等试听完成再录音');
       if (on && (model.mode !== 0 || !isNote(track))) throw new Error('在音序模式中选一条旋律轨，再开始录音');
       if (on && (model.recordPending || model.recording)) return { recording: model.recording };
       if (on && pendingCount()) throw new Error('先写入当前音序的修改，再开始录音');
