@@ -283,12 +283,6 @@
   document.querySelectorAll('.tabs button').forEach(function (b) { b.onclick = function () { UI.showTab(b.dataset.tab); }; });
 
   /* ---------------- header ---------------- */
-  var version = navigator.userAgent.match(/\bSEQTRAKStudio\/([^\s]+)/i)?.[1];
-  if (version) {
-    var studioVersion = $('studioVersion');
-    studioVersion.textContent = 'v' + version;
-    studioVersion.hidden = false;
-  }
   var projSel = $('tProj');
   for (var p = 0; p < 8; p++) projSel.add(new Option(String(p + 1), String(p)));
   projSel.onchange = function () { UI.run('switchProject', { project: +projSel.value }); UI.say('按住 ' + UI.K('PROJECT↑') + '，再按方键 ' + UI.K(String(+projSel.value + 1))); };
@@ -444,10 +438,6 @@
     if (e.type === 'error') UI.error(e.message);
   });
   if (!ST.hasMidiAPI()) $('btnConnect').disabled = true;
-  // auto-connect if permission was granted before (no prompt, nothing sent until a port is bound)
-  try {
-    if (!/[?&]nomidi\b/.test(location.search) && navigator.permissions && ST.hasMidiAPI()) navigator.permissions.query({ name: 'midi', sysex: true }).then(function (r) { if (r.state === 'granted') ST.connect().catch(function () {}); }).catch(function () {});
-  } catch (_) {}
   paintHeader();
 
   /* ---------------- message logs ---------------- */
