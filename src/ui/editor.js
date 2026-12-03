@@ -17,9 +17,9 @@
   }
   UI.syncProject = function () { syncRequested = true; scheduleSync(); };
   ST.on(function (event) {
-    if (event.type === 'patternReadback' && event.project === M.project) UI.syncProject();
+    if (event.type === 'patternReadback' && event.project === M.project) UI.ensurePattern(event.track, event.pattern);
     if (event.type === 'synthPad') {
-      if (event.readback) UI.syncProject();
+      if (event.readback) UI.ensurePattern(event.track, event.pattern);
       else scheduleSync();
     }
     if (event.type === 'change' && (event.what === 'patternPaste' || event.what === 'patternDelete')) UI.syncProject();
@@ -35,18 +35,16 @@
   /* ---------- shared: synth editing (used by machine view, guide, sequencer) ---------- */
   UI.octave = 0;
   UI.lastNote = 60;
-  UI.ensureSynth = function (track, pattern) {
-    if (!ST.isConnected()) return Promise.resolve(true);
-    var project = M.project;
-    if (track == null ? ST.project().synthLoaded : ST.hasPatternContent(track, pattern)) return Promise.resolve(true);
-    UI.toast('正在读取机器上的工程…');
-    return ST.readProjectSynth({}).then(function (snapshot) {
-      if (!ST.isDuplex() || project !== M.project || snapshot.project !== project ||
-          (track != null && M.tracks[track].pattern !== pattern)) return false;
-      if (ST.project().synthLoaded || (track != null && ST.hasPatternContent(track, pattern))) return true;
-      UI.toast('未读到这个 Pattern 的音符，改动未写入');
+  UI.ensurePattern = async function (track, pattern) {
+    if (!ST.isConnected()) return true;
+    const project = M.project;
+    try {
+      await ST.ensurePatternContent(track, pattern);
+      return ST.isDuplex() && M.project === project && M.tracks[track].pattern === pattern;
+    } catch (error) {
+      if (ST.isDuplex() && project === M.project && M.tracks[track].pattern === pattern) UI.error(error.message);
       return false;
-    }, function (e) { UI.error(e.message); return false; });
+    }
   };
   UI.synthNotes = function (t, p) {
     var pr = ST.project(); p = p == null ? M.tracks[t].pattern : p;
@@ -54,7 +52,7 @@
   };
   UI.toggleSynthStep = function (t, s, note) {
     var pattern = M.tracks[t].pattern;
-    return UI.ensureSynth(t, pattern).then(function (ready) {
+    return UI.ensurePattern(t, pattern).then(function (ready) {
       if (!ready) return;
       var edit = UI.arrangementEdit, before = edit.readRange(t, pattern, s, 1);
       var pitch = note ?? UI.lastNote;

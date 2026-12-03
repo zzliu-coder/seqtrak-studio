@@ -820,7 +820,8 @@
             emit('synthPad');
           } else if (v0 === 0 && model.synthPadHeld) {
             model.synthPadHeld = false;
-            emit('synthPad', { readback: synthPadNeedsRead });
+            if (synthPadNeedsRead) invalidatePatternContent(model.selectedTrack, curPat(model.selectedTrack));
+            emit('synthPad', { readback: synthPadNeedsRead, track: model.selectedTrack, pattern: curPat(model.selectedTrack) });
             synthPadNeedsRead = false;
           }
           break;
@@ -851,7 +852,10 @@
           if (v0 === 0x39 && model.synthPadHeld) synthPadNeedsRead = true;
           break;
         case 0x37:
-          if (v.length === 1 && v0 < TRACKS.length) ev = 'patternDelete';
+          if (v.length === 1 && v0 < TRACKS.length) {
+            for (let p = 0; p < 6; p++) invalidatePatternContent(v0, p);
+            ev = 'patternDelete';
+          }
           break;
       }
       if (a[2] === 0x2D) return;
@@ -1011,6 +1015,7 @@
         drumProject.len[v0][v1] = drumClipboard.length;
         ev = 'drum';
       } else if (projectKnown && v0 < TRACKS.length && v1 < 6) {
+        invalidatePatternContent(v0, v1);
         ev = 'patternPaste';
       }
     } else if (a[0] === 0x77 && a[1] === 0 && a[2] === 0 && isDrum(v0) && v1 < 6 && v[2] === 1 && v[4] === 0 && v[5] === 0) {
@@ -1626,6 +1631,57 @@
       });
     });
   }
+  function invalidatePatternContent(track, pattern) {
+    panelReadback.contents.delete(track + ':' + pattern);
+    if (isDrum(track)) P().drumLoaded = false;
+    else P().synthLoaded = false;
+  }
+  // The indexed note table belongs to the physical part's currently active Pattern.
+  async function ensurePatternContent(track, pattern, refresh = false) {
+    needDuplex();
+    const context = panelReadback, key = track + ':' + pattern;
+    if (!projectKnown) throw new Error('正在读取机器上的工程编号');
+    if (!refresh && ST.hasPatternContent(track, pattern)) return;
+    if (ST.hasPendingPatternEdits(track, pattern)) throw new Error('请先处理这套 Pattern 尚未写入的修改');
+    if (track < 7 || !isNote(track) || curPat(track) !== pattern) {
+      await ST.readProjectSynth({});
+      if (context !== panelReadback || !ST.hasPatternContent(track, pattern)) throw new Error('未读到这套 Pattern');
+      return;
+    }
+    await queue(async function () {
+      if (context !== panelReadback || curPat(track) !== pattern) throw new Error('工程或 Pattern 已切换');
+      if (!refresh && ST.hasPatternContent(track, pattern)) return;
+      if (refresh) invalidatePatternContent(track, pattern);
+      const activeAddress = [0x30, 0x50 + track, 0x0f];
+      const active = await readParam(activeAddress);
+      if (active.length !== 1 || active[0] !== pattern) throw new Error('真机已切换 Pattern');
+      if (!knownLengths[model.project].has(key)) {
+        await readParam([0x30, 0x50 + track, 0x16 + pattern * 2]);
+        if (!knownLengths[model.project].has(key)) throw new Error('未读到 Pattern 长度');
+      }
+      const notes = [], part = track - 7;
+      let changedDuringRead = false;
+      const off = ST.on(event => {
+        if (event.type === 'change' && (context !== panelReadback || curPat(track) !== pattern ||
+            event.track === track && ['trackType', 'synth', 'patternEdit'].includes(event.what))) changedDuringRead = true;
+      });
+      try {
+        for (let index = 0; index < 2048; index++) {
+          const data = await readParam([0x75, part * 16 + (index >> 7), index & 127]);
+          if (changedDuringRead || context !== panelReadback || curPat(track) !== pattern) throw new Error('读取期间 Pattern 已变化，请重试');
+          if (!data.length) break;
+          if (data.length !== 8 || data[2] !== 0) throw new Error('未识别真机音符格式');
+          const tick = data[0] * 128 + data[1], step = Math.round(tick / 120);
+          const note = { step, note: data[3], vel: data[4], gate: data[5] * 16384 + data[6] * 128 + data[7] };
+          if (tick !== step * 120) note.tickOffset = tick - step * 120;
+          notes.push(note);
+        }
+        P().notes[track][pattern] = notes;
+        context.contents.add(key);
+      } finally { off(); }
+      changed('synth', { src: 'machine', track, pattern });
+    });
+  }
   async function editLivePattern(args, project, type, before, after) {
     var { track, pattern, start, length } = args, end = start + length;
     var pr = model.projects[project], key = track + ':' + pattern;
@@ -1709,7 +1765,8 @@
           var previous = index == null ? null : await readParam([0x75, part * 16 + (index >> 7), index & 127]);
           if (oldNote && (!previous || previous.length !== 8 || previous[2] !== 0 ||
               previous[3] !== oldNote.note || previous[0] * 128 + previous[1] !== tick(oldNote) ||
-              previous[4] !== oldNote.vel || previous[6] * 128 + previous[7] !== oldNote.gate)) {
+              previous[4] !== oldNote.vel || previous[5] * 16384 + previous[6] * 128 + previous[7] !== oldNote.gate)) {
+            invalidatePatternContent(track, pattern);
             throw new Error('这个音在真机上已变化，请重新读取');
           }
           if (verifyNote) {
@@ -1717,10 +1774,11 @@
             return { track, pattern, start, length, unchanged: true };
           }
           if (newNote && (!oldNote || !samePosition(oldNote, newNote)) && await findNote(newNote) != null) {
+            invalidatePatternContent(track, pattern);
             throw new Error('真机上已有这个位置的音，请重新读取');
           }
           var payload = newNote && [tick(newNote) >> 7, tick(newNote) & 127, 0, newNote.note, newNote.vel,
-            previous?.[5] ?? 0, newNote.gate >> 7, newNote.gate & 127];
+            newNote.gate >> 14, (newNote.gate >> 7) & 127, newNote.gate & 127];
           assertTarget();
           sent = true;
           if (!oldNote) param([0x72, part * 16, 0], payload);
@@ -1741,8 +1799,10 @@
         }
       } catch (error) {
         if (sent) {
-          panel.contents.delete(key);
-          emit('patternReadback', { project: project });
+          if (panel === panelReadback) {
+            invalidatePatternContent(track, pattern);
+            emit('patternReadback', { project, track, pattern });
+          }
           throw new Error('写入结果待核对。' + error.message);
         }
         throw error;
@@ -1800,28 +1860,34 @@
   // A clip can change its Pattern, mute, or both. Other edits use the project format.
   function sceneClipEdits(base, scenes) {
     if (!base || base.length !== scenes.length) return null;
-    const writes = [];
+    const rows = new Map();
     for (const [scene, row] of scenes.entries()) {
       const old = base[scene];
       if (old.length !== row.length || old.flags !== row.flags || old.samplerMuteMask !== row.samplerMuteMask ||
           old.drumKitMuteMasks.some((mask, key) => row.drumKitMuteMasks[key] !== mask)) return null;
       for (let track = 0; track < TRACKS.length; track++) {
         if (old.patterns[track] === row.patterns[track] && old.muted[track] === row.muted[track]) continue;
-        if (writes.length) return null;
+        if (!rows.has(scene)) rows.set(scene, []);
+        const writes = rows.get(scene);
         if (old.patterns[track] !== row.patterns[track]) writes.push({ address: [0x71, 0x10 + track, 1], data: [scene, row.patterns[track]] });
         if (old.muted[track] !== row.muted[track]) writes.push({ address: [0x71, 0x10 + track, 2], data: [scene, Number(row.muted[track])] });
       }
     }
-    return writes;
+    return rows;
+  }
+  async function readSongRow(scene) {
+    const row = await readParam([0x71, 0x40, scene]);
+    if (!row.length) return null;
+    if (row.length !== 33 || row.slice(2, 13).some(value => value > 5)) throw new Error('当前工程的编排格式尚未支持');
+    return { length: row[0] * 128 + row[1], patterns: row.slice(2, 13), muted: row.slice(14, 25).map(Boolean),
+      flags: row[13], samplerMuteMask: row[25], drumKitMuteMasks: row.slice(26, 33) };
   }
   async function readSongRows(project) {
-    var song = [];
-    for (var scene = 0; scene < 16; scene++) {
-      var row = await readParam([0x71, 0x40, scene]);
-      if (!row.length) break;
-      if (row.length !== 33 || row.slice(2, 13).some(function (value) { return value > 5; })) throw new Error('当前工程的编排格式尚未支持');
-      song.push({ length: (row[0] << 7) | row[1], patterns: row.slice(2, 13), muted: row.slice(14, 25).map(Boolean), flags: row[13],
-        samplerMuteMask: row[25], drumKitMuteMasks: row.slice(26, 33) });
+    const song = [];
+    for (let scene = 0; scene < 16; scene++) {
+      const row = await readSongRow(scene);
+      if (!row) break;
+      song.push(row);
     }
     if (project !== model.project) throw new Error('工程已切换，请重新读取');
     return song;
@@ -1848,6 +1914,7 @@
       return { mode, track, scene, solo, key, scale, selection: { ...selection },
         patterns: patterns.slice(), mutes: mutes.slice(), octaves: octaves.slice() };
     },
+    ensurePatternContent: ensurePatternContent,
     hasPatternContent: function (track, pattern) {
       const key = track + ':' + pattern;
       return panelReadback.contents.has(key) && !pending[model.project].has(key);
@@ -2250,7 +2317,8 @@
       }
       // An upsert addresses one pitch. Other pitches at the same step belong to the chord.
       if (!args.replace && !args.length && notes.length === 1 && t >= 7 && !pendingCount() &&
-          projectKnown && model.transportKnown && curPat(t) === p && ST.hasPatternContent(t, p)) {
+          projectKnown && model.transportKnown && curPat(t) === p) {
+        await ensurePatternContent(t, p);
         const note = notes[0], step = note.step, type = trackType(t), ranges = window.SeqtrakPatternSteps;
         if (step < P().len[t][p] && step * 120 + (note.tickOffset || 0) >= 0) {
           const before = ranges.snapshot(type, { notes: P().notes[t][p] }, step, step + 1);
@@ -2286,6 +2354,7 @@
         needDuplex();
         if (!projectKnown || !model.transportKnown) throw new Error('请先与真机同步工程');
         if (model.recording || model.recordPending || model.sampling || model.busy) throw new Error('请先结束录音、采样或工程传输');
+        if (!ST.hasPatternContent(track, pattern)) await ensurePatternContent(track, pattern);
         if (end > pr.len[track][pattern]) throw new Error('选区超出 Pattern 长度');
         var content = drum ? { steps: pr.drum[track][pattern], details: pr.drumDetails[track][pattern] }
           : { notes: pr.notes[track][pattern] };
@@ -2817,6 +2886,13 @@
     readProjectSynth: function (args) {
       var specified = args?.project != null;
       var proj = specified ? clamp(args.project, 0, 7) : model.project;
+      const track = args?.track, pattern = args?.pattern;
+      if (projectKnown && proj === model.project && track >= 7 && track < TRACKS.length && isNote(track) && pattern === curPat(track)) {
+        return ensurePatternContent(track, pattern, true).then(() => ({
+          project: proj, drumLoaded: P().drumLoaded, segments: [{ track, pattern, type: trackType(track),
+            length: P().len[track][pattern], notes: P().notes[track][pattern] }]
+        }));
+      }
       var discard = args?.discardDrafts ? args.drafts?.notes ?? new Map(pending[proj]) : null, targetPanel = panelReadback;
       var discardRanges = args?.discardDrafts || args?.discardRangeConflicts ? args.drafts?.ranges ?? manualRanges(proj) : null;
       return queue(async function () {
@@ -2824,6 +2900,7 @@
             model.recording || model.recordPending || model.sampling || pendingCount() && !heldSlots.has(proj))) return { deferred: true };
         need();
         if (!specified && (!projectKnown || proj !== model.project)) throw new Error('请重新确认机器上的工程编号');
+        if (args?.idleOnly && midiInputPort() === 'bluetooth' && !await ST.readWifiStatus()) return { wirelessUnavailable: true };
         var io = projectIO(proj, '读取工程', args?.idleOnly ? null : 'sequence');
         return io.run(async function () {
           var img = await io.read(0.01, 0.99);
@@ -3312,28 +3389,48 @@
         return io.run(async function () {
           const target = JSON.stringify(scenes), edits = sceneClipEdits(base, scenes);
           if (edits) {
+            // Use the last device song for untouched rows. Unobserved structure needs a fresh table.
+            const observed = new Map(), toWrite = new Map();
+            let rows = P().song, readable = true;
+            const readAll = !rows || !edits.size;
+            try {
+              if (readAll) rows = await readSongRows(proj);
+              if (rows.length !== base.length || !edits.size && JSON.stringify(rows) !== target) throw new Error('真机上的编排已变化，请先从机器读取');
+              for (const [index, commands] of edits) {
+                const row = readAll ? rows[index] : await readSongRow(index);
+                observed.set(index, row);
+                if (JSON.stringify(row) === JSON.stringify(scenes[index])) continue;
+                if (JSON.stringify(row) !== JSON.stringify(base[index])) throw new Error('真机上的编排已变化，请先从机器读取');
+                toWrite.set(index, commands);
+              }
+            } catch (error) {
+              if (error.code !== 'MIDI_STATE_TIMEOUT') throw error;
+              readable = false;
+            }
             io.assertTarget();
-            let rows;
-            try { rows = await readSongRows(proj); }
-            catch (error) { if (error.code !== 'MIDI_STATE_TIMEOUT') throw error; }
-            io.assertTarget();
-            if (rows) {
-              const current = JSON.stringify(rows);
-              if (current !== target && current !== expected) throw new Error('真机上的编排已变化，请先从机器读取');
-              if (current !== target) {
-                for (const edit of edits) param(edit.address, edit.data);
-                rows = await readSongRows(proj);
+            if (readable) {
+              for (const commands of toWrite.values()) for (const edit of commands) param(edit.address, edit.data);
+              let matched = 0, ignored = 0;
+              for (const index of toWrite.keys()) {
+                const row = await readSongRow(index);
                 io.assertTarget();
+                if (JSON.stringify(row) === JSON.stringify(scenes[index])) matched++;
+                else if (JSON.stringify(row) === JSON.stringify(observed.get(index))) ignored++;
+                observed.set(index, row);
               }
-              const actual = JSON.stringify(rows);
-              if (actual === target) {
-                model.projects[proj].song = rows;
-                io.report(current === target ? '真机内容已一致' : '已写入并核对');
+              const song = (readAll ? rows : P().song || rows).slice();
+              for (const [index, row] of observed) song[index] = row;
+              P().song = song.every(Boolean) ? song : null;
+              if (matched === toWrite.size) {
+                io.report(matched ? '已写入并核对' : '真机内容已一致');
                 changed('song', { src: 'write' });
-                return { project: proj, song: rows };
+                return { project: proj, song };
               }
-              if (actual !== expected) throw new Error('编排只写入了部分改动，请先从机器读取');
-              // Firmware that ignored the commands can still accept the project transfer.
+              if (ignored !== toWrite.size) {
+                changed('song', { src: 'machine' });
+                throw new Error('编排只写入了部分改动，请先从机器读取');
+              }
+              // A device that ignored every command may still support the project file.
             }
           }
           var image = await io.read(0.01, 0.32, '写入前读取');
@@ -3540,7 +3637,7 @@
       model.recordPending = on;
       changed('recording', { src: 'page' });
       try {
-        if (on && !P().synthLoaded) await ST.readProjectSynth({});
+        if (on) await ensurePatternContent(track, curPat(track));
         if (command !== recordCommand || model.busy) return { recording: model.recording };
         if (on && (project !== model.project || track !== model.selectedTrack || model.mode !== 0)) throw new Error('录音目标已切换，请重新开始');
         param(address, [on ? 1 : 0]);

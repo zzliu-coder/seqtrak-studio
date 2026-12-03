@@ -642,10 +642,7 @@
     var range = selection();
     if (!range || edit.patterns.busy()) return;
     var t = range.track, p = range.pattern, type = ST.project().types[t], project = M.project;
-    if (ST.isConnected() && !(ST.isDrum(t) ? ST.project().drumLoaded : ST.project().synthLoaded)) {
-      UI.toast('先读取工程，再编辑格子');
-      return;
-    }
+    if (!await UI.ensurePattern(t, p)) return;
     var source = action === 'paste' ? clipboard : {
       type: type, track: t, pattern: p, start: range.start, length: range.length, content: edit.readRange(t, p, range.start, range.length)
     };
@@ -685,7 +682,7 @@
     var { track, pattern, start, length } = range;
     var end = start + length, boundary = offset < 0 ? start - 1 : end;
     if (boundary < 0 || boundary >= UI.len(track)) return;
-    if (ST.isConnected() && !ST.hasPatternContent(track, pattern)) return UI.toast('先读取工程，再移动选区');
+    if (!await UI.ensurePattern(track, pattern)) return;
     var source = edit.readRange(track, pattern, start, length);
     if (!hasContent(source)) return;
     if (hasContent(edit.readRange(track, pattern, boundary, 1))) {
@@ -800,7 +797,7 @@
       var blk = [1, 3, 6, 8, 10].indexOf(n % 12) >= 0;
       var d = h('div', { class: (blk ? 'blk' : '') + (inScale[n % 12] ? ' inscale' : ''), 'data-n': n }, ST.noteName(n));
       d.onclick = function () {
-        UI.ensureSynth(t, pattern).then(function (ready) {
+        UI.ensurePattern(t, pattern).then(function (ready) {
           if (!ready || pop !== popup || !sequenceVisible() || M.project !== project || M.tracks[t].pattern !== pattern ||
               sel?.t !== t || sel.s !== s || !ST.isNote(t) || s >= UI.len(t)) return;
           var had = UI.synthNotes(t, pattern).some(function (q) { return q.step === s && q.note === n; });
@@ -967,9 +964,10 @@
         var active = sounds.some(function (sound) { return sound.note === note; });
         var focused = M.tracks[t].drumKitKey === index;
         var button = h('button', { type: 'button', class: 'chip' + (active ? ' on' : '') + (focused ? ' focused-key' : ''), 'aria-label': '琴键 ' + key, 'aria-pressed': String(active) }, key);
-        button.onclick = function () {
-          if (ST.isConnected() && !ST.project().synthLoaded) { UI.toast('请先点「' + UI.machineLabels.read + '」'); return; }
+        button.onclick = async function () {
+          if (!await UI.ensurePattern(t, p)) return;
           var before = edit.readRange(t, p, s, 1);
+          var active = before.notes.some(sound => sound.note === note);
           if (!M.busy) UI.run('selectDrumKitKey', { track: t, key: index });
           var notes = active ? before.notes.filter(item => item.note !== note) :
             before.notes.concat({ step: s, note: note, vel: 100, gate: 120 });

@@ -1786,7 +1786,7 @@ const TOOLS = [
   },
   {
     name: 'read_project_synth',
-    description: 'Read Synth, DX, Sampler, and DrumKit notes, including converted tracks, from a project on the device (~10 s). Optional filters: physical track, pattern. Reading the active project also refreshes its drum Patterns for get_state.',
+    description: 'Read Synth, DX, Sampler, and DrumKit notes from the device. Supply the physical track and its active Pattern for a direct MIDI read on tracks 8 through 11. Other scopes use the project file. A full read of the current project also refreshes its drum Patterns.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1801,7 +1801,7 @@ const TOOLS = [
       const project = p === null ? null : p - 1;
       const fTrack = a.track === undefined || a.track === null || a.track === '' ? null : parseTrack(a.track);
       const fPattern = optPattern(a.pattern);
-      const r = await pageCall('read_project_synth', 'readProjectSynth', { project }, T_SLOW);
+      const r = await pageCall('read_project_synth', 'readProjectSynth', { project, track: fTrack, pattern: fPattern }, T_SLOW);
       const h = humanizeSynthDump(r, fTrack, fPattern);
       return h && typeof h === 'object' && !Array.isArray(h) ? Object.assign({ ok: true }, h) : { ok: true, page: h };
     },

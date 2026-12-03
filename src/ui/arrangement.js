@@ -20,10 +20,15 @@
   $('auditionTransport').append(songPlayback.root);
   var readingLiveSong = false;
   function readLiveSong() {
-    if (readingLiveSong || !ST.isDuplex() || !ST.hasCurrentProject() || M.busy || M.mode !== 2 || ST.project().song) return;
+    if (readingLiveSong || !ST.isDuplex() || !ST.hasCurrentProject() || M.busy || (M.mode !== 2 && mode !== 'arrangement') || ST.project().song) return;
     readingLiveSong = true;
-    ST.readSong().catch(function () { /* The stopped project sync will load the arrangement. */ })
-      .finally(function () { readingLiveSong = false; });
+    var project = M.project;
+    ST.readSong().catch(function (error) {
+      if (M.project === project && mode === 'arrangement') UI.error(error.message);
+    }).finally(function () {
+      readingLiveSong = false;
+      if (M.project !== project) readLiveSong();
+    });
   }
   try { drafts = JSON.parse(localStorage.getItem(storage) || '{}'); } catch (_) {}
   Object.keys(drafts).forEach(function (project) {
@@ -611,6 +616,7 @@
     UI.sequenceWorkspaceChanged();
     if (!pane.hidden) {
       UI.closeLibraryPicker?.();
+      readLiveSong();
       render(arrangementPosition?.left);
       if (arrangementPosition) {
         window.scrollTo({ top: arrangementPosition.top, behavior: 'instant' });
@@ -656,14 +662,14 @@
   document.querySelectorAll('[data-workspace]').forEach(function (el) { el.onclick = function () { open(el.dataset.workspace); }; });
   ST.on(function (e) {
     if (e.type === 'progress') {
-      if (e.frac >= 1 && !working) render();
+      if (e.frac >= 1 && !working) { readLiveSong(); render(); }
       else paintStatus();
       return;
     }
     if (e.type === 'change' && ['project', 'projectRestored'].includes(e.what)) {
       preview = null; loopSelectedScene = undefined; current = 0; arrangementPosition = null; selectClip(null); history.clear();
     }
-    if ((e.type === 'change' && ['project', 'playing', 'mode'].includes(e.what)) || (e.type === 'progress' && e.frac >= 1)) readLiveSong();
+    if (e.type === 'change' && ['project', 'playing', 'mode'].includes(e.what)) readLiveSong();
     if (e.type !== 'change' || mode !== 'arrangement') return;
     if (e.what === 'project' || e.what === 'projectRestored') render();
     else if (e.what === 'connection' || e.what === 'song' && !drafts[M.project]?.rows) render();

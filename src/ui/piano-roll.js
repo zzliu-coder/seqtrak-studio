@@ -10,9 +10,14 @@
   function sameNote(a, b) { return a && b && a.step === b.step && a.note === b.note && (a.tickOffset || 0) === (b.tickOffset || 0); }
   function isSelected(note) { return selected.some(function (other) { return sameNote(note, other); }); }
   function noteEditLabel(t, action, count) { return ST.TRACKS[t].name + ' · ' + action + ' ' + count + ' 个音符'; }
+  let requestedPattern = '';
   function loaded() {
-    if (!ST.isConnected() || ST.project().synthLoaded) return true;
-    if (!M.busy) UI.ensureSynth().then(render);
+    const pattern = M.tracks[track].pattern;
+    if (!ST.isConnected() || ST.hasPatternContent(track, pattern)) return true;
+    if (!M.busy && ST.hasCurrentProject()) {
+      requestedPattern = context;
+      UI.ensurePattern(track, pattern).then(ready => { if (ready) render(); });
+    }
     return false;
   }
   function paint(notes, len) {
@@ -187,7 +192,9 @@
     var nextContext = [M.project, track, p, !!song].join(':');
     var nextLayout = [nextContext, columns, len, M.scale, M.key, keyWidth, currentStep, box.clientWidth].join(':');
     var newContext = nextContext !== context, jump = requestedAnchor != null;
-    if (newContext) { selected = []; anchor = 0; context = nextContext; }
+    if (newContext) { selected = []; anchor = 0; context = nextContext; requestedPattern = ''; }
+    if (!song && !M.busy && ST.hasCurrentProject() && !ST.hasPatternContent(track, p) &&
+        requestedPattern !== context) loaded();
     if (jump) { anchor = clip(requestedAnchor, 0, Math.max(0, len - 1)); requestedAnchor = null; }
     if (nextLayout === layout && jump) {
       body.scrollLeft = Math.max(0, (anchor - 2) * sw);
@@ -406,6 +413,9 @@
     }
     if (e.key.startsWith('Arrow') || e.key === 'Escape') e.stopPropagation();
   });
+  ST.on(function (event) {
+    if (event.type === 'change' && (event.what === 'connection' || event.what === 'project')) requestedPattern = '';
+  });
   UI.pianoRoll = {
     timeline: function () { return !box.hidden && body ? { scroller: body, track, stepWidth: sw, editing: !!drag } : null; },
     paintPlayhead: function (step) {
@@ -425,7 +435,7 @@
       if (step == null && body) body.scrollLeft = UI.sequenceTimelineOffset();
       if (reveal && box.getBoundingClientRect().top > window.innerHeight - 150) box.scrollIntoView({ block: 'nearest' });
     },
-    hide: function () { box.hidden = true; UI.$('pianoToggle').setAttribute('aria-expanded', 'false'); cancelDrag(); },
+    hide: function () { box.hidden = true; context = ''; UI.$('pianoToggle').setAttribute('aria-expanded', 'false'); cancelDrag(); },
     isOpen: function () { return !box.hidden; }
   };
 })();

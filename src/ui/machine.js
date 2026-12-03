@@ -453,7 +453,7 @@
     var caption = nm + ' · Pattern ' + UI.PAT[pattern] + ' · 第 ' + (st + 1) + ' 格';
     if (ST.isDrumKit(t)) {
       var key = M.tracks[t].drumKitKey;
-      if (!await UI.ensureSynth(t, pattern) || M.selectedTrack !== t || M.tracks[t].pattern !== pattern ||
+      if (!await UI.ensurePattern(t, pattern) || M.selectedTrack !== t || M.tracks[t].pattern !== pattern ||
           M.tracks[t].drumKitKey !== key) return;
       var on = !panel.stepLamp(t, st);
       if (await UI.run('setDrumKitStep', { track: t, pattern: pattern, step: st, note: ST.DRUMKIT_NOTES[key], on: on })) {
