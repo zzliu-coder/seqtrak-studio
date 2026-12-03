@@ -1193,7 +1193,6 @@
       }
       if (purpose === '读回核对') {
         assertTarget();
-        if (prepared) await sleep(2200); // Allow the instrument to reload before reopening Wi-Fi content mode.
         var verified = wireless ? await withWifiProjectRead(prepared ? prepared.read : function () { return wifi.readProject(project + 1); }) :
           await transfer.backup(project, quiet ? '' : label, from, to);
         assertTarget();
@@ -1209,7 +1208,7 @@
       if (panel !== panelReadback) throw new Error('连接已切换，请重新读取');
       return original;
     }
-    async function write(image, from, verifyAt, beforeWrite) {
+    async function write(image, from, verifyAt, beforeWrite, readBack) {
       stage('正在写入机器', from);
       var submitted = false, warning;
       var start = function () {
@@ -1224,7 +1223,15 @@
         if (!submitted) throw error;
         warning = error.message;
       }
-      try { return { image: await read(verifyAt, 0.99, '读回核对'), warning: warning }; }
+      try {
+        if (prepared) await sleep(2200);
+        assertTarget();
+        const readProject = () => read(verifyAt, 0.99, '读回核对');
+        if (readBack) stage('读回核对', verifyAt);
+        const result = readBack ? await readBack(readProject) : await readProject();
+        assertTarget();
+        return { image: result, warning };
+      }
       catch (error) { return { image: null, warning: [warning, error.message].filter(Boolean).join(' · ') }; }
     }
     return { read: read, write: write, report: report, stage: stage, assertTarget: assertTarget, run: async function (operation) {
@@ -1629,7 +1636,9 @@
     var added = melodic ? after.notes.filter(note => !before.notes.some(other => JSON.stringify(other) === JSON.stringify(note))) : [];
     var tick = note => note.step * 120 + (note.tickOffset || 0);
     var samePosition = (a, b) => tick(a) === tick(b) && a.note === b.note;
-    var singleNote = melodic && removed.length <= 1 && added.length <= 1 && removed.length + added.length > 0 &&
+    const verifyNote = melodic && !removed.length && !added.length ? args.verifyNote : null;
+    var singleNote = melodic && removed.length <= 1 && added.length <= 1 && (removed.length + added.length > 0 || verifyNote && verifyNote.gate <= 0x3fff &&
+        before.notes.filter(note => samePosition(note, verifyNote)).length === 1) &&
       removed.concat(added).every(note => note.gate <= 0x3fff && note.vel > 0) &&
       (!removed.length || before.notes.filter(note => samePosition(note, removed[0])).length === 1) &&
       (!added.length || after.notes.filter(note => samePosition(note, added[0])).length === 1);
@@ -1688,7 +1697,7 @@
             image.writeDrumRange(track, pattern, step, step + 1, after);
           }
         } else {
-          var part = track - 7, oldNote = removed[0], newNote = added[0];
+          var part = track - 7, oldNote = removed[0] || verifyNote, newNote = added[0];
           function findNote(note) {
             var position = tick(note), query = [position >> 7, position & 127, 0, note.note, 0, 0];
             return panelCommand(function () { param([0x76, 0, part], query); }, [0x76, 1, part],
@@ -1702,6 +1711,10 @@
               previous[3] !== oldNote.note || previous[0] * 128 + previous[1] !== tick(oldNote) ||
               previous[4] !== oldNote.vel || previous[6] * 128 + previous[7] !== oldNote.gate)) {
             throw new Error('这个音在真机上已变化，请重新读取');
+          }
+          if (verifyNote) {
+            assertTarget();
+            return { track, pattern, start, length, unchanged: true };
           }
           if (newNote && (!oldNote || !samePosition(oldNote, newNote)) && await findNote(newNote) != null) {
             throw new Error('真机上已有这个位置的音，请重新读取');
@@ -1783,6 +1796,23 @@
   function normalizeScene(row) {
     return { length: row.length, patterns: row.patterns, muted: row.muted, flags: row.flags,
       samplerMuteMask: row.samplerMuteMask ?? 0, drumKitMuteMasks: row.drumKitMuteMasks ?? Array(7).fill(0) };
+  }
+  // A clip can change its Pattern, mute, or both. Other edits use the project format.
+  function sceneClipEdits(base, scenes) {
+    if (!base || base.length !== scenes.length) return null;
+    const writes = [];
+    for (const [scene, row] of scenes.entries()) {
+      const old = base[scene];
+      if (old.length !== row.length || old.flags !== row.flags || old.samplerMuteMask !== row.samplerMuteMask ||
+          old.drumKitMuteMasks.some((mask, key) => row.drumKitMuteMasks[key] !== mask)) return null;
+      for (let track = 0; track < TRACKS.length; track++) {
+        if (old.patterns[track] === row.patterns[track] && old.muted[track] === row.muted[track]) continue;
+        if (writes.length) return null;
+        if (old.patterns[track] !== row.patterns[track]) writes.push({ address: [0x71, 0x10 + track, 1], data: [scene, row.patterns[track]] });
+        if (old.muted[track] !== row.muted[track]) writes.push({ address: [0x71, 0x10 + track, 2], data: [scene, Number(row.muted[track])] });
+      }
+    }
+    return writes;
   }
   async function readSongRows(project) {
     var song = [];
@@ -2203,7 +2233,7 @@
       if (detail) delete detail[lock.key];
       changed(lock.key, { src: 'page', track: track });
     },
-    setSynthNotes: function (args) {
+    setSynthNotes: async function (args) {
       var t = clamp(args.track, 0, 10), p = args.pattern == null ? curPat(t) : clamp(args.pattern, 0, 5);
       if (!isNote(t)) throw new Error('请选择有琴键音序的 Synth、DX 或 SAMPLER 轨');
       var notes = (args.notes || []).map(function (n) {
@@ -2217,6 +2247,17 @@
         notes.forEach(function (n) { cur = cur.filter(function (x) { return !(x.step === n.step && x.note === n.note); }); cur.push(n); });
         stageNotes(t, p, cur); if (args.length) P().len[t][p] = clamp(args.length, 1, 128);
         changed('synth', { src: 'page' }); return Promise.resolve({ offline: true });
+      }
+      // An upsert addresses one pitch. Other pitches at the same step belong to the chord.
+      if (!args.replace && !args.length && notes.length === 1 && t >= 7 && !pendingCount() &&
+          projectKnown && model.transportKnown && curPat(t) === p && ST.hasPatternContent(t, p)) {
+        const note = notes[0], step = note.step, type = trackType(t), ranges = window.SeqtrakPatternSteps;
+        if (step < P().len[t][p] && step * 120 + (note.tickOffset || 0) >= 0) {
+          const before = ranges.snapshot(type, { notes: P().notes[t][p] }, step, step + 1);
+          const after = ranges.snapshot(type, { notes: before.notes.filter(n => n.note !== note.note).concat(note) }, step, step + 1);
+          const edited = await editLivePattern({ track: t, pattern: p, start: step, length: 1, verifyNote: note }, model.project, type, before, after);
+          if (edited) return { written: 1 };
+        }
       }
       return projectWrite([{ track: t, pattern: p, notes: notes, replace: !!args.replace, length: args.length ? clamp(args.length, 1, 128) : null }], '写入 ' + TRACKS[t].name);
     },
@@ -3249,7 +3290,8 @@
       });
     },
     writeSong: function (args) {
-      var proj = args.project ?? model.project, scenes = structuredClone(args.scenes), expected = args.base && JSON.stringify(args.base.map(normalizeScene));
+      var proj = args.project ?? model.project, scenes = structuredClone(args.scenes);
+      var base = args.base && structuredClone(args.base.map(normalizeScene)), expected = base && JSON.stringify(base);
       return queue(async function () {
         need();
         if (!projectKnown || proj !== model.project) throw new Error('工程已经切换，请重新读取');
@@ -3268,18 +3310,50 @@
         scenes = scenes.map(normalizeScene);
         var io = projectIO(proj, '写入编排', 'arrangement');
         return io.run(async function () {
+          const target = JSON.stringify(scenes), edits = sceneClipEdits(base, scenes);
+          if (edits) {
+            io.assertTarget();
+            let rows;
+            try { rows = await readSongRows(proj); }
+            catch (error) { if (error.code !== 'MIDI_STATE_TIMEOUT') throw error; }
+            io.assertTarget();
+            if (rows) {
+              const current = JSON.stringify(rows);
+              if (current !== target && current !== expected) throw new Error('真机上的编排已变化，请先从机器读取');
+              if (current !== target) {
+                for (const edit of edits) param(edit.address, edit.data);
+                rows = await readSongRows(proj);
+                io.assertTarget();
+              }
+              const actual = JSON.stringify(rows);
+              if (actual === target) {
+                model.projects[proj].song = rows;
+                io.report(current === target ? '真机内容已一致' : '已写入并核对');
+                changed('song', { src: 'write' });
+                return { project: proj, song: rows };
+              }
+              if (actual !== expected) throw new Error('编排只写入了部分改动，请先从机器读取');
+              // Firmware that ignored the commands can still accept the project transfer.
+            }
+          }
           var image = await io.read(0.01, 0.32, '写入前读取');
           io.stage('正在合并草稿', 0.32);
-          var current = image.readSong();
-          if (!current) throw new Error('当前工程的编排格式尚未支持');
-          var serialized = JSON.stringify(current.map(normalizeScene)), target = JSON.stringify(scenes);
-          var needsWrite = serialized !== target, readback = current;
+          var currentSong = image.readSong();
+          if (!currentSong) throw new Error('当前工程的编排格式尚未支持');
+          var serialized = JSON.stringify(currentSong.map(normalizeScene));
+          var needsWrite = serialized !== target, readback = currentSong;
           io.assertTarget();
           if (needsWrite) {
             if (expected && serialized !== expected) throw new Error('真机上的编排已变化，草稿仍在。请先从机器读取');
             image.writeSong(scenes);
-            var result = await io.write(image, 0.32, 0.77);
-            readback = result.image?.readSong();
+            var result = await io.write(image, 0.32, 0.77, undefined, async function (readProject) {
+              try {
+                const rows = await readSongRows(proj);
+                if (JSON.stringify(rows.map(normalizeScene)) === target) return rows;
+              } catch (_) { io.assertTarget(); } // An unavailable scene reply can still be verified in the project file.
+              return (await readProject()).readSong();
+            });
+            readback = result.image;
             if (!readback || JSON.stringify(readback.map(normalizeScene)) !== target) {
               var differsAt = readback && scenes.findIndex(function (scene, i) {
                 return JSON.stringify(scene) !== JSON.stringify(readback[i] && normalizeScene(readback[i]));

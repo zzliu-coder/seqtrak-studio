@@ -353,7 +353,7 @@ const REFERENCE = {
     len: 'Synth note length "len" is in steps: 1 = 16th, 2 = 8th, 4 = quarter, 16 = one bar. Fractions allowed (0.5 = 32nd).',
     velocity: '1–127, default 100. Use ~110–127 for accents and ~50–80 for ghost notes.',
     drumWrites: 'Drum tracks (1–7) are written instantly, step by step.',
-    synthWrites: 'Note tracks (8–11) are written via a full-project backup → edit → restore on the device (about 10–20 s). Put all notes of one track/pattern in a single set_synth_notes call.',
+    synthWrites: 'An individual upsert on the active, synchronized physical note tracks (8–11) can use MIDI. Batch full replacements in one set_synth_notes call per Pattern.',
   },
   tracks: TRACKS.map((t, i) => ({ track: i + 1, name: t.name, type: t.type, midiChannel: i + 1, aliases: t.aliases })),
   ccs: [
@@ -1536,7 +1536,7 @@ const TOOLS = [
     name: 'set_synth_notes',
     description:
       'Write notes on Synth, DX, and Sampler tracks, including converted Synth tracks. Each note: step (1-based 16th, 1 bar = 16 steps), note (MIDI number or name, Yamaha octaves C3 = 60; bass lines usually C1–C2), vel (1–127, default 100), len (steps, default 1; 4 = quarter, 16 = bar). Several notes on the same step = chord. ' +
-      'Slow (~10–20 s, full project backup/restore on the device), so send ALL notes for one track+pattern in ONE call. replace = true (default) replaces the pattern’s notes.',
+      'A single upsert (replace=false) on a synchronized active synth Pattern uses MIDI when supported. Batch edits and full replacements use a project transfer. replace=true (default) replaces the pattern’s notes.',
     inputSchema: {
       type: 'object',
       properties: {
