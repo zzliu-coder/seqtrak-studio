@@ -9,7 +9,7 @@
   var clipboard = null, rangeDrag = null, skipClick = false;
   var rangeOutline = h('span', { class: 'edit-range-outline', 'aria-hidden': 'true' });
   UI.sequenceEditTrack = function () { return sel?.t ?? M.selectedTrack; };
-  UI.clearSequenceSelection = function () { sel = null; closePop(); };
+  UI.clearSequenceSelection = function () { stopSequenceAudition(); sel = null; closePop(); };
   try { view = +localStorage.getItem('seqtrak-studio-view') || 16; } catch (_) {}
   var seqTab = $('tab-seq'), sequence = $('sequence');
   var grid = $('grid'), detail = $('detail'), bar = $('seqbar');
@@ -19,16 +19,19 @@
   var stepWindow = UI.createStepWindow({ grid: grid, scroller: scroller, getView: function () { return view; }, setView: setStepView });
   var inspectorSlot = $('inspectorSlot'), inspectorPanel = null;
   var inspectorTabs = Array.from(document.querySelectorAll('[data-inspector]'));
-  var audition, singlePassEnd;
+  var audition, selectionRead, singlePassEnd;
   UI.sequenceTrackView = function (track, song = ST.songPlayback(), project = ST.project()) {
     var pattern = song ? song.row?.patterns[track] ?? null : M.tracks[track].pattern;
     var length = pattern == null ? 0 : project.len[track][pattern] || 16;
     var pending = !!song && pattern != null && ST.hasPendingPatternEdits(track, pattern);
-    var loaded = !song || pattern != null && !pending && ((ST.isDrum(track) ? project.drumLoaded : project.synthLoaded) ||
-      ST.hasPatternContent(track, pattern));
+    var loaded = pattern != null && !pending && (!ST.isConnected() || ST.hasPatternContent(track, pattern));
     return { pattern, length, loaded, pending, following: !!song };
   };
-  function stopSequenceAudition() { audition?.abort(); }
+  function stopSequenceAudition() {
+    selectionRead?.abort();
+    audition?.controller.abort();
+  }
+  function clearCells() { UI.clearSequenceSelection(); refreshSelection(); }
   UI.isSequenceAuditioning = () => !!audition;
   UI.stopSequenceAudition = stopSequenceAudition;
   function sequenceMuted(track) {
@@ -38,9 +41,9 @@
     visible: sequenceVisible,
     length: function () { return ST.songPlayback() ? 0 : Math.max(...M.tracks.map(function (track, index) { return UI.len(index); })); },
     patternLoop: function () { return !ST.project().song?.length || !!UI.sequencePlaybackSelection(); },
-    onRangeChange: stopSequenceAudition,
+    onRangeChange: clearCells,
     trackMuted: sequenceMuted, onMixChange: paintTrackMutes, cellSelection: selection,
-    clearCellSelection: function () { stopSequenceAudition(); UI.clearSequenceSelection(); refreshSelection(); }
+    clearCellSelection: clearCells
   });
   $('auditionTransport').append(playback.root);
   UI.sequencePlaybackSelection = function () {
@@ -51,12 +54,12 @@
     return { start: cell.start, end: cell.start + cell.length, tracks: [{ track: cell.track, pattern: cell.pattern }],
       note: cell.length === 1 ? sel.note : undefined, tickOffset: cell.length === 1 ? sel.tickOffset : undefined };
   };
-  async function playSelection(target, repeat) {
+  async function playSelection(target, repeat = playback.loopEnabled) {
     if (audition) return;
-    audition = new AbortController();
+    audition = { controller: new AbortController(), tracks: target.tracks };
     UI.paintHeader();
     try {
-      return await UI.run('previewSequenceRange', { ...target, repeat, signal: audition.signal, onStep: paintPlayhead });
+      return await UI.run('previewSequenceRange', { ...target, repeat, signal: audition.controller.signal, onStep: paintPlayhead });
     } finally {
       audition = null;
       UI.paintHeader();
@@ -486,7 +489,7 @@
     cell.classList.toggle('syn', !drum && !kit);
     cell.classList.toggle('on', on);
     cell.classList.toggle('kit', kit);
-    cell.classList.toggle('out', !loaded || step >= length);
+    cell.classList.toggle('out', step >= length || following && !loaded);
     if (cell.getAttribute('aria-label') !== label) cell.setAttribute('aria-label', label);
     var lamp = loaded && step < length ? UI.panelRules.stepLamp(track, step, notes, pattern) : '';
     if (cell.dataset.lamp !== lamp) cell.dataset.lamp = lamp;
@@ -597,7 +600,8 @@
   function selection() {
     if (!sel) return null;
     var lane = UI.sequenceTrackView(sel.t);
-    if (!lane.loaded || lane.pattern !== sel.p || lane.following !== !!sel.following) return null;
+    // A cold Pattern still has a selection. Content is fetched by the operation that needs it.
+    if (lane.pattern !== sel.p || lane.following !== !!sel.following) return null;
     return { track: sel.t, pattern: sel.p, start: Math.min(sel.anchor, sel.s), length: Math.abs(sel.anchor - sel.s) + 1 };
   }
   function stepLabel(track, pattern, step) {
@@ -615,16 +619,26 @@
     return edit.patterns.commit(edit.rangeEntry(track, pattern, step, 1, before,
       { notes: change(before.notes) }, { label: label + stepLabel(track, pattern, step) }));
   }
-  function cellClick(t, s, e) {
+  async function loadSelection(selected, editing) {
+    refreshSelection();
+    // Selection reads can be abandoned. A drum toggle is a separate edit that still needs its data.
+    const read = editing ? null : (selectionRead = new AbortController());
+    const ready = await UI.ensurePattern(selected.t, selected.p, read?.signal);
+    if (selectionRead === read) selectionRead = null;
+    return ready && (editing || sel === selected);
+  }
+  async function cellClick(t, s, e) {
     var lane = UI.sequenceTrackView(t), following = lane.following;
-    if (!lane.loaded) return;
-    var drum = ST.isDrum(t), len = lane.length;
-    if (s >= len) { UI.toast('超出 Pattern 长度（' + len + ' 格）——点行尾的数字可以改长度'); return; }
+    if (following && !lane.loaded) return;
+    if (s >= lane.length) { UI.toast('超出 Pattern 长度（' + lane.length + ' 格）——点行尾的数字可以改长度'); return; }
     selectCell(t, s, e.shiftKey);
-    if (drum && !following && !e.shiftKey) {
+    const selected = sel, toggle = ST.isDrum(t) && !following && !e.shiftKey;
+    if (!lane.loaded && (!await loadSelection(selected, toggle) || s >= UI.len(t))) return;
+    if (toggle) {
       var on = !UI.hasStep(t, s);
       editDrumStep(t, s, 'toggleDrumStep', { on }, on ? '点亮 ' : '移除 ');
     }
+    if (sel !== selected) return;
     if (sel && !inspectorPanel) setInspector('detail');
     var noteTrack = ST.isNote(t) && !ST.isDrumKit(t);
     var quickNotes = noteTrack && !following && e.altKey;
@@ -708,7 +722,7 @@
     };
     if (await edit.patterns.commit(entry)) followSelection(selected, destination);
   }
-  function openStepMenu(t, s, event, anchor) {
+  async function openStepMenu(t, s, event, anchor) {
     event.preventDefault();
     if (ST.songPlayback()) {
       cellClick(t, s, event);
@@ -717,6 +731,7 @@
     if (s >= UI.len(t)) return;
     var range = selection();
     if (range?.track !== t || s < range.start || s >= range.start + range.length) selectCell(t, s, false);
+    if (!UI.sequenceTrackView(t).loaded && (!await loadSelection(sel, false) || s >= UI.len(t))) return;
     paintEditRange();
     renderDetail();
     schedulePaint();
@@ -750,8 +765,9 @@
     if (!button || +button.dataset.track !== rangeDrag.t || button.classList.contains('out')) return;
     var step = +button.dataset.step;
     if (!rangeDrag.moved && step === rangeDrag.anchor) return;
+    if (!rangeDrag.moved) selectCell(rangeDrag.t, rangeDrag.anchor, false);
     rangeDrag.moved = true;
-    sel = { t: rangeDrag.t, p: M.tracks[rangeDrag.t].pattern, s: step, anchor: rangeDrag.anchor };
+    sel.s = step;
     paintEditRange();
   });
   window.addEventListener('pointerup', function (event) {
@@ -845,7 +861,7 @@
     cutoffLock: '滤波截止', resonanceLock: '共振', reverbLock: '混响发送', delayLock: '延迟发送',
     eqHighLock: 'EQ 高', eqLowLock: 'EQ 低' };
   function openDrumMotion({ track, pattern, start, length }, restoreFocus) {
-    if (ST.isConnected() && (!ST.project().drumLoaded || M.playing || M.busy)) {
+    if (ST.isConnected() && (!ST.hasPatternContent(track, pattern) || M.playing || M.busy)) {
       UI.toast('停播并读取工程后可编辑旋钮变化');
       return;
     }
@@ -955,7 +971,7 @@
       h('span', null, UI.PAT[p] + ' · 第 ' + (range && range.length > 1 ? (range.start + 1) + '–' + (range.start + range.length) : s + 1) + ' 格'),
       menuButton);
     detail.appendChild(heading);
-    if (range?.length > 1) return;
+    if (range?.length > 1 || !UI.sequenceTrackView(t).loaded) return;
     if (ST.isDrumKit(t)) {
       var sounds = (pr.notes[t][p] || []).filter(function (note) { return note.step === s; });
       var keys = h('div', { class: 'notes' });
@@ -1062,7 +1078,7 @@
     }
     // Option/Alt + vertical arrows always moves to another track, including on a pitched note.
     var vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown';
-    if (target && vertical && !e.metaKey && !e.ctrlKey && (e.altKey || !ST.isNote(t) || !UI.hasStep(t, s))) {
+    if (target && vertical && !e.metaKey && !e.ctrlKey && (e.altKey || !ST.isNote(t) || !UI.sequenceTrackView(t).loaded || !UI.hasStep(t, s))) {
       e.preventDefault();
       var nextTrack = Math.max(0, Math.min(ST.TRACKS.length - 1, t + (e.key === 'ArrowDown' ? 1 : -1)));
       selectCell(nextTrack, Math.min(s, view - 1, UI.len(nextTrack) - 1), false);
@@ -1423,11 +1439,16 @@
     });
   }
   ST.on(function (e) {
-    if (e.type === 'ports' || e.type === 'change' && (e.what === 'project' || e.what === 'playing')) {
+    if (e.type === 'ports' && !ST.hasCurrentProject() || e.type === 'change' && (e.what === 'project' || e.what === 'playing')) {
       if (!M.playing || e.what === 'project') singlePassEnd = null;
       if (e.what !== 'playing' || M.playing) stopSequenceAudition();
     }
-    if (e.type === 'change' && (e.what === 'projectRestored' || e.what === 'pattern' || e.what === 'recording' && M.recording || e.what === 'sampling' && M.sampling)) stopSequenceAudition();
+    if (e.type === 'change' && audition) {
+      const switched = e.what === 'pattern' && audition.tracks.some(({ track, pattern }) =>
+        track === e.track && M.tracks[track].pattern !== pattern);
+      if (switched || e.what === 'projectRestored' || e.what === 'recording' && M.recording ||
+          e.what === 'sampling' && M.sampling) stopSequenceAudition();
+    }
     if (e.type === 'note' && e.on && M.playing && sequenceVisible() && ST.isDrum(e.track)) {
       var song = ST.songPlayback(), step = song ? song.step : UI.stepNow();
       var { pattern, length, loaded } = UI.sequenceTrackView(e.track, song);
@@ -1449,6 +1470,7 @@
       grid.querySelectorAll('.triggered').forEach(cell => cell.classList.remove('triggered'));
     }
     if (e.type === 'change' && ['project', 'playing', 'mode', 'scene', 'song', 'pattern'].includes(e.what)) {
+      if (e.what === 'project' || e.what === 'pattern' && rangeDrag?.t === e.track && !e.unchanged) rangeDrag = null;
       if (ST.songPlayback() && (e.what === 'playing' || e.what === 'mode')) {
         rangeDrag = null;
         closePop();
@@ -1493,6 +1515,7 @@
     if (M.tracks[track].pattern !== pattern && !await UI.run('setPattern', { track, pattern })) return;
     if (M.project !== project) return;
     UI.showWorkspace('sequence');
+    if (!UI.sequenceTrackView(track).loaded && !await UI.ensurePattern(track, pattern)) return;
     if (M.selectedTrack !== track) UI.run('selectTrack', { track });
     selectCell(track, 0, false);
     scroller.scrollLeft = 0;

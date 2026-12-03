@@ -390,17 +390,19 @@
 
     function assetCard(row) {
       var item = h('li', { class: 'library-row' });
-      var marked = library.favorite(row), target, unavailable;
+      var marked = library.favorite(row), target;
+      var card = { row: row, paint: paintState, problem: null };
       var play = button('', 'ghost library-icon library-play');
       play.dataset.libraryFocus = 'play:' + row.key;
-      play.onclick = function () { if (unavailable) UI.toast(play.title); else preview(row, target); };
+      play.onclick = function () { preview(row, target); };
       var select = button('', 'library-name', row.name);
       select.dataset.libraryFocus = 'row:' + row.key;
       function paintState() {
         var chosen = row.key === selected, isPlaying = row.key === playing;
         target = (fixed || chosen) ? resultTarget : library.target(M.selectedTrack);
         if (target && !library.compatible(row, target)) target = null;
-        unavailable = !isPlaying && (!library.usable(row) || !audition.canPlay(row, target));
+        var problem = !isPlaying && audition.request(row, target).problem;
+        card.problem = problem;
         select.draggable = compact && canApplySound(row);
         select.title = select.draggable ? row.name + ' · 拖到兼容轨道或琴键' : row.name;
         item.classList.toggle('on', chosen);
@@ -410,13 +412,11 @@
           play.textContent = symbol;
           play.setAttribute('aria-label', (isPlaying ? '停止 ' : '试听 ') + row.name);
         }
-        var hint = unavailable ? (!ST.hasUsbMidi() ? '用 USB 连接真机后可试听' : !library.stopped() || M.busy ? '停播并等同步结束后可试听' :
-          !library.usable(row) ? '刷新真机素材后可试听' : '这份素材暂无真机原音试听') : '用真机试听原音色';
+        var hint = problem || '用真机试听原音色';
         if (hint !== play.title) play.title = hint;
-        if (unavailable && !play.hasAttribute('aria-disabled')) play.setAttribute('aria-disabled', 'true');
-        else if (!unavailable) play.removeAttribute('aria-disabled');
+        if (play.disabled !== !!problem) play.disabled = !!problem;
       }
-      cards.set(row.key, { row: row, paint: paintState });
+      cards.set(row.key, card);
       paintState();
       var name = h('strong');
       name.textContent = row.name || '未命名';

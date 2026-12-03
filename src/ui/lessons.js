@@ -118,7 +118,7 @@
       for (const [track,s,field,value] of step.details || []) {
         if (M.project !== project || ST.isConnected() !== online) throw new Error('工程或连接已切换');
         if (M.tracks[track].pattern !== p) await ST.setPattern({ track, pattern:p, ...device });
-        ST.setDrumStepDetail({ track, step:s, field, value, ...device });
+        await ST.setDrumStepDetail({ track, step:s, field, value, ...device });
       }
       const target = step.rows?.[0]?.track ?? step.details?.[0]?.[0];
       if (target != null && M.project === project) ST.selectTrack({ track:target, ...device });

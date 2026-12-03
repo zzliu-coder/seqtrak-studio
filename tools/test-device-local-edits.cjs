@@ -9,7 +9,7 @@ function device(port, { ignoreMute = false } = {}) {
   const root = path.resolve(__dirname, '..');
   const context = vm.createContext({ console, structuredClone, performance, TextDecoder, TextEncoder,
     localStorage: { getItem: () => null, setItem() {} }, addEventListener() {},
-    setTimeout: (fn, ms) => ms === 2200 ? setImmediate(fn) : fn, clearTimeout() {} });
+    setTimeout: (fn, ms) => ms === 2200 ? setImmediate(fn) : ms < 1200 ? setTimeout(fn, ms) : fn, clearTimeout });
   context.window = context;
   const html = fs.readFileSync(path.join(root, 'seqtrak-studio.html'), 'utf8');
   function load(file) { vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, { filename: file }); }
@@ -19,8 +19,9 @@ function device(port, { ignoreMute = false } = {}) {
   }
   const scene = { length: 16, patterns: Array(11).fill(0), muted: Array(11).fill(false),
     flags: 0, samplerMuteMask: 0, drumKitMuteMasks: Array(7).fill(0) };
-  let rows = [structuredClone(scene), structuredClone(scene)], receive;
+  let rows = [structuredClone(scene), structuredClone(scene)], receive, rebind;
   const notes = [[0, 0, 0, 60, 85, 0, 0, 120], [0, 0, 0, 67, 90, 0, 0, 120]];
+  const drumHits = new Map(), locks = new Map(), probabilities = new Map();
   const packets = [], files = [], requests = [];
   const image = { patternType: t => t < 7 ? 'drum' : 'synth', patternLength: () => 16,
     readDrumPattern: () => ({ steps: {}, details: {} }),
@@ -28,21 +29,30 @@ function device(port, { ignoreMute = false } = {}) {
     readSong: () => structuredClone(rows), writeSong(next) { this.pending = structuredClone(next); } };
   const read = () => { files.push('read'); return image; };
   const write = async (img, start) => { await start(); rows = img.pending; files.push('write'); };
-  context.createSeqtrakProjectTransfer = () => ({ receive() {}, withContent: perform => perform(),
+  context.createSeqtrakProjectTransfer = () => ({ receive() {}, cancelPending() {}, withContent: perform => perform(),
     backup: read, restore: (img, label, from, to, project, start) => write(img, start) });
   context.SeqtrakWifi = { readProject: read, prepareProject: () => ({ image: read(), write, read }) };
   const reply = (a, v) => receive({ data: [240, 67, 16, 127, 28, 12, ...a, ...v, 247] });
-  context.createSeqtrakMidi = cb => {
+  context.createSeqtrakMidi = (cb, changed) => {
     receive = cb;
     const ports = [{ id: 'device', name: port }];
+    rebind = (name, slot) => {
+      ports[0].name = name;
+      changed({ inId: 'device', outId: 'device' }, name, true, true);
+      reply([1, 16, 21], [slot]);
+      reply([1, 16, 32], [0]);
+    };
     return { isConnected: () => true, isDuplex: () => true, listPorts: () => ({ inId: 'device', outId: 'device', inputs: ports, outputs: ports }),
       send(frame) {
+        if (frame[0] < 240) { packets.push(Array.from(frame)); return true; }
         const [hi, mid, lo] = frame.slice(6, 9), value = frame.slice(9, -1), addr = [hi, mid, lo];
         if (frame[2] === 48) {
           requests.push(addr);
           if (hi === 0x71 && mid === 0x40) {
             const r = rows[lo];
             reply(addr, r ? [0, r.length, ...r.patterns, r.flags, ...r.muted.map(Number), r.samplerMuteMask, ...r.drumKitMuteMasks] : []);
+          } else if (hi === 0x70) {
+            reply(addr, mid === 0x40 ? drumHits.get(lo) || [] : mid === 0x50 ? locks.get(lo) || [] : drumHits.has(lo) ? [probabilities.get(lo) || 0] : []);
           } else if (hi === 0x75) reply(addr, notes[lo] || []);
           else if (hi === 0x30 && lo === 0x16) reply(addr, [0, 16]);
           else if (hi === 0 && lo === 0x16) reply(addr, [1]);
@@ -54,7 +64,16 @@ function device(port, { ignoreMute = false } = {}) {
         } else if (hi === 0x76) {
           const index = notes.findIndex(n => value.slice(0, 4).every((v, i) => n[i] === v));
           reply([hi, 1, lo], index < 0 ? value : [...value, 0, index]);
-        } else if (hi === 0x72) notes.push(value);
+        } else if (hi === 0x70) {
+          const step = value[0];
+          if (mid === 0 && lo === 0) drumHits.set(step, [60, value[2], 0, 60, 0, 120]);
+          if (mid === 16 && lo === 1) drumHits.get(step)[1] = value[1];
+          if (mid === 16 && lo === 0) drumHits.get(step)[3] = value[1];
+          if (mid === 0 && lo === 1 && value[1] === 10) locks.set(step, [5, 0, value[2]]);
+          if (mid === 32 && lo === 1) locks.delete(step);
+          if (mid === 32 && lo === 0) drumHits.delete(step);
+        } else if (hi === 0x74) notes.splice(lo, 1);
+        else if (hi === 0x72) notes.push(value);
         else if (hi === 0x73) notes[lo] = value;
         return true;
       } };
@@ -62,7 +81,7 @@ function device(port, { ignoreMute = false } = {}) {
   load('src/device/studio.js');
   reply([1, 16, 21], [0]);
   reply([1, 16, 32], [0]);
-  return { st: context.ST, packets, files, requests, notes, rows: () => structuredClone(rows) };
+  return { st: context.ST, packets, files, requests, notes, rebind, rows: () => structuredClone(rows) };
 }
 
 for (const port of ['SEQTRAK', 'SEQTRAK_Test蓝牙']) {
@@ -150,4 +169,120 @@ test('checking an unchanged song adopts the device table even when a cached row 
   assert.deepEqual(JSON.parse(JSON.stringify(song)), actual);
   assert.deepEqual(d.packets, []);
   assert.deepEqual(d.files, []);
+});
+
+test('Bluetooth batches a chord and restores it in one range operation', async () => {
+  const d = device('SEQTRAK_Test蓝牙');
+  await d.st.ensurePatternContent(7, 0);
+  const before = { notes: structuredClone(d.st.project().notes[7][0]) };
+  const after = { notes: [{ step: 0, note: 67, vel: 70, gate: 120 }, { step: 1, note: 72, vel: 110, gate: 120 }] };
+  for (const [expected, content] of [[before, after], [after, before], [before, after]]) {
+    await d.st.editPatternRange({ target: 'device', track: 7, pattern: 0, start: 0, length: 2, expected, content });
+    const read = await d.st.readProjectSynth({ project: 0, track: 7, pattern: 0 });
+    assert.deepEqual(Array.from(read.segments[0].notes, n => [n.step, n.note, n.vel]).sort(), Array.from(content.notes, n => [n.step, n.note, n.vel]).sort());
+  }
+  assert.deepEqual(d.files, []);
+});
+
+test('a cold drum edit preserves timing and locks through velocity edits, then clears one lock over MIDI', async () => {
+  const d = device('SEQTRAK_Test蓝牙'), p = d.st.project();
+  await d.st.setDrumSteps({ track: 0, pattern: 0, steps: [{ step: 2, vel: 90 }] });
+  const content = { steps: { 2: 90 }, details: { 2: { microTiming: 7, substep: 0, probability: 0, panLock: 73 } } };
+  await d.st.editPatternRange({ target: 'device', track: 0, pattern: 0, start: 2, length: 1, content });
+  await d.st.setDrumSteps({ track: 0, steps: [{ step: 2, vel: 81 }] });
+  await d.st.ensurePatternContent(0, 0, true);
+  assert.equal(p.drum[0][0][2], 81);
+  assert.deepEqual({...p.drumDetails[0][0][2]}, content.details[2]);
+  await d.st.clearDrumLockAt({ track: 0, pattern: 0, step: 2, field: 'panLock' });
+  assert.equal(p.drumDetails[0][0][2].panLock, undefined);
+  await d.st.toggleDrumStep({ track: 0, step: 2, on: false });
+  assert.deepEqual({...p.drum[0][0]}, {});
+  assert.deepEqual(d.files, []);
+});
+
+test('a cold Bluetooth cell and range loop through the same clock, and the repeat switch ends playback', async () => {
+  for (const length of [1, 2]) {
+    const d = device('SEQTRAK_Test蓝牙');
+    d.st.model.bpm = 240;
+    let cycles = 0;
+    await d.st.previewSequenceRange({ project: 0, start: 0, end: length, tracks: [{ track: 7, pattern: 0 }],
+      repeat: () => cycles < 2, onStep: step => { if (step === 0) cycles++; } });
+    assert.equal(cycles, 2);
+    assert.equal(d.packets.filter(f => f[0] === 0x97).length, 4);
+    assert.equal(d.packets.filter(f => f[0] === 0x87).length, 4);
+    assert.deepEqual(d.files, []);
+  }
+});
+
+test('a partial note merge preserves separate strikes on the same key and step', async () => {
+  const d = device('SEQTRAK_Test蓝牙');
+  const notes = [-10, 10].map(tickOffset => ({ step: 1, note: 60, vel: 90, tickOffset }));
+  await d.st.setSynthNotes({ track: 7, pattern: 0, replace: false, notes });
+  await d.st.setSynthNotes({ track: 7, pattern: 0, replace: false, notes: [{ ...notes[1], vel: 75 }] });
+  assert.deepEqual(d.notes.slice(2).map(n => [128 * n[0] + n[1], n[4]]), [[110, 90], [130, 75]]);
+  assert.deepEqual(d.files, []);
+});
+
+test('a stale second chord tone prevents the first write, including in a mixed edit', async () => {
+  const d = device('SEQTRAK');
+  await d.st.ensurePatternContent(7, 0);
+  d.notes[1][4] = 80;
+  await assert.rejects(d.st.setSynthNotes({ track: 7, pattern: 0, replace: true,
+    notes: [{ step: 0, note: 60, vel: 83 }, { step: 0, note: 67, vel: 88 }] }), /已变化/);
+  assert.deepEqual(d.notes.map(n => n[4]), [85, 80]);
+  assert.equal(d.st.hasPatternContent(7, 0), false);
+  assert.deepEqual(d.files, []);
+});
+
+test('replacing a chord handles notes whose device indices shift during deletion', async () => {
+  const d = device('SEQTRAK_Test蓝牙');
+  await d.st.setSynthNotes({ track: 7, pattern: 0, replace: true, notes: [{ step: 2, note: 62, vel: 77 }] });
+  assert.deepEqual(d.notes.map(n => [n[3], n[4]]), [[62, 77]]);
+  assert.deepEqual(d.files, []);
+});
+
+test('replacing a short drum pattern only deletes hits in the active length', async () => {
+  const d = device('SEQTRAK_Test蓝牙'), deletes = [];
+  d.st.on(e => {
+    if (e.type === 'tx' && e.data[2] === 16 && e.data[6] === 0x70 && e.data[7] === 0x20 && e.data[8] === 0) deletes.push(e.data[9]);
+  });
+  await d.st.setDrumSteps({ track: 0, steps: [{ step: 2, vel: 90 }] });
+  await d.st.setDrumSteps({ track: 0, replace: true, steps: [] });
+  await d.st.setDrumSteps({ track: 0, replace: true, steps: [] });
+  assert.deepEqual(deletes, [2]);
+  assert.deepEqual(d.files, []);
+});
+
+test('drum edits check all hits first and a cold detail edit reloads the active pattern', async () => {
+  const d = device('SEQTRAK'), p = d.st.project();
+  await d.st.setDrumSteps({ track: 0, steps: [{ step: 1, vel: 85 }, { step: 2, vel: 90 }] });
+  p.drum[0][0][2] = 81;
+  await assert.rejects(d.st.setDrumSteps({ track: 0, steps: [{ step: 1, vel: 79 }, { step: 2, vel: 88 }] }), /已变化/);
+  assert.equal(d.st.hasPatternContent(0, 0), false);
+  p.drum[0][0] = {};
+  await d.st.setDrumStepDetail({ track: 0, step: 2, field: 'microTiming', value: 7 });
+  assert.equal(p.drum[0][0][1], 85);
+  assert.equal(p.drum[0][0][2], 90);
+  await d.st.ensurePatternContent(0, 0, true);
+  assert.equal(p.drumDetails[0][0][2].microTiming, 7);
+  assert.deepEqual(d.files, []);
+});
+
+
+test('reopening the same slot on USB never authorizes a write against Bluetooth cache', async () => {
+  const d = device('SEQTRAK_Test蓝牙'), projects = [];
+  d.st.on(e => { if (e.type === 'change' && e.what === 'project') projects.push(e.reconnected); });
+  await d.st.ensurePatternContent(7, 0);
+  const expected = { notes: structuredClone(d.st.project().notes[7][0]) };
+  const content = structuredClone(expected);
+  content.notes[0].vel = 125;
+  d.notes[0][4] = 65;
+  d.rebind('SEQTRAK', 0);
+  assert.equal(d.st.hasPatternContent(7, 0), false);
+  await assert.rejects(d.st.editPatternRange({ track: 7, pattern: 0, target: 'device', start: 0, length: 1, expected, content }), /已改动/);
+  assert.equal(d.st.project().notes[7][0][0].vel, 65);
+  assert.equal(d.notes[0][4], 65);
+  assert.deepEqual(d.files, []);
+  d.rebind('SEQTRAK', 1);
+  assert.deepEqual(projects, [true, false]);
 });

@@ -3,46 +3,95 @@
   'use strict';
   var ST = window.ST, UI = window.UI, M = ST.model;
 
-  var syncRequested = false, syncTimer;
-  function scheduleSync() {
-    clearTimeout(syncTimer);
-    if (!syncRequested || !ST.isDuplex() || !ST.hasCurrentProject() || !M.transportKnown || M.busy || M.playing || M.synthPadHeld ||
-        M.recording || M.recordPending || M.sampling || (ST.pendingWrites() && !ST.hasRecoveredDrafts())) return;
-    syncTimer = setTimeout(function () {
-      syncRequested = false;
-      ST.readProjectSynth({ idleOnly:true }).then(function (snapshot) {
-        if (snapshot.deferred) { syncRequested = true; scheduleSync(); }
-      }, function (error) { UI.error(error.message); });
-    }, 650);
+  // A repeated slot number changes read priority only. Every binding needs fresh Pattern data.
+  let fullRead = null, follow = false, syncTimer, reading;
+  function nextVisiblePattern() {
+    const panel = ST.panelReadback();
+    const tracks = UI.$('tab-seq').classList.contains('on') && !UI.$('sequence').hidden
+      ? new Set([UI.sequenceEditTrack(), ...M.tracks.keys()])
+      : UI.$('tab-machine').classList.contains('on') && panel.track != null ? [panel.track] : [];
+    for (const track of tracks) {
+      const pattern = panel.patterns[track];
+      if (pattern != null && ST.canReadPatternDirectly(track, pattern) &&
+          !ST.hasPatternContent(track, pattern) && !ST.hasPendingPatternEdits(track, pattern)) return { track, pattern };
+    }
   }
-  UI.syncProject = function () { syncRequested = true; scheduleSync(); };
+  function scheduleSync(delay = 650) {
+    clearTimeout(syncTimer);
+    if (reading || (!fullRead && !follow) || !ST.isDuplex() || !ST.hasCurrentProject() || !M.transportKnown ||
+        M.busy || M.playing || M.synthPadHeld || M.recording || M.recordPending || M.sampling ||
+        (ST.pendingWrites() && !ST.hasRecoveredDrafts())) return;
+    syncTimer = setTimeout(async function () {
+      const target = !fullRead && nextVisiblePattern();
+      if (!fullRead && !target) return;
+      const request = reading = new AbortController();
+      try {
+        if (target) await ST.ensurePatternContent(target.track, target.pattern, false, request.signal);
+        else {
+          const result = await ST.readProjectSynth({ idleOnly: true });
+          if (!request.signal.aborted && !result.deferred) fullRead = null;
+        }
+      } catch (error) {
+        if (request.signal.aborted) return;
+        if (!target) fullRead = null;
+        UI.error(error.message);
+        return;
+      } finally {
+        if (reading === request) reading = null;
+      }
+      if (!request.signal.aborted && (target || fullRead)) scheduleSync(target ? 0 : 650);
+    }, delay);
+  }
+  UI.refreshVisiblePatterns = function () {
+    if (!follow || fullRead) return;
+    reading?.abort();
+    reading = null;
+    scheduleSync();
+  };
+  window.addEventListener('ui-tab', UI.refreshVisiblePatterns);
+  UI.syncProject = function () {
+    if (!fullRead) { reading?.abort(); reading = null; }
+    fullRead = 'requested';
+    scheduleSync();
+  };
   ST.on(function (event) {
     if (event.type === 'patternReadback' && event.project === M.project) UI.ensurePattern(event.track, event.pattern);
     if (event.type === 'synthPad') {
       if (event.readback) UI.ensurePattern(event.track, event.pattern);
       else scheduleSync();
     }
-    if (event.type === 'change' && (event.what === 'patternPaste' || event.what === 'patternDelete')) UI.syncProject();
-    if (event.type === 'change' && (event.what === 'project' || event.what === 'trackType' && !ST.project().synthLoaded)) syncRequested = true;
-    if (event.type === 'change' && event.what === 'synth' && event.track == null && ST.project().drumLoaded && ST.project().synthLoaded) {
-      syncRequested = false;
+    if (event.type === 'dirty' || event.type === 'progress') return scheduleSync();
+    if (event.type !== 'change') return;
+    if (event.what === 'patternPaste' || event.what === 'patternDelete') return UI.syncProject();
+    if (!fullRead && ['playing', 'recording', 'sampling'].includes(event.what)) return UI.refreshVisiblePatterns();
+    if (event.what === 'project' || event.what === 'connection') {
+      reading?.abort();
+      reading = null;
+      follow = event.what === 'project' && !!event.reconnected;
+      if (fullRead !== 'requested') {
+        fullRead = event.what === 'project' && (!follow || ST.hasRecoveredDrafts()) ? 'automatic' : null;
+      }
+    } else if (event.what === 'trackType' && !follow && ST.hasCurrentProject() && !ST.project().synthLoaded) fullRead ||= 'automatic';
+    else if (event.what === 'synth' && event.track == null && ST.project().drumLoaded && ST.project().synthLoaded) {
+      fullRead = null;
       clearTimeout(syncTimer);
+      return;
     }
-    if (event.type === 'change' && ['project', 'trackType', 'connection', 'playing', 'recording', 'sampling'].includes(event.what) ||
-        event.type === 'dirty' || event.type === 'progress') scheduleSync();
+    if (['project', 'trackType', 'connection', 'playing', 'recording', 'sampling'].includes(event.what) ||
+        follow && ['selectedTrack', 'pattern'].includes(event.what)) scheduleSync();
   });
 
   /* ---------- shared: synth editing (used by machine view, guide, sequencer) ---------- */
   UI.octave = 0;
   UI.lastNote = 60;
-  UI.ensurePattern = async function (track, pattern) {
+  UI.ensurePattern = async function (track, pattern, signal) {
     if (!ST.isConnected()) return true;
     const project = M.project;
     try {
-      await ST.ensurePatternContent(track, pattern);
-      return ST.isDuplex() && M.project === project && M.tracks[track].pattern === pattern;
+      await ST.ensurePatternContent(track, pattern, false, signal);
+      return !signal?.aborted && ST.isDuplex() && M.project === project && M.tracks[track].pattern === pattern;
     } catch (error) {
-      if (ST.isDuplex() && project === M.project && M.tracks[track].pattern === pattern) UI.error(error.message);
+      if (!signal?.aborted && ST.isDuplex() && project === M.project && M.tracks[track].pattern === pattern) UI.error(error.message);
       return false;
     }
   };

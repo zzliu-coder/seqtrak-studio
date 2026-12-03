@@ -18,16 +18,14 @@
     canLoop: function (range) { return !preview && !drafts[M.project]?.rows && sceneAt(range.start) === sceneAt(range.end - 1); }
   });
   $('auditionTransport').append(songPlayback.root);
-  var readingLiveSong = false;
+  var readingLiveSong;
   function readLiveSong() {
     if (readingLiveSong || !ST.isDuplex() || !ST.hasCurrentProject() || M.busy || (M.mode !== 2 && mode !== 'arrangement') || ST.project().song) return;
-    readingLiveSong = true;
-    var project = M.project;
-    ST.readSong().catch(function (error) {
-      if (M.project === project && mode === 'arrangement') UI.error(error.message);
+    const request = readingLiveSong = ST.readSong();
+    request.catch(function (error) {
+      if (readingLiveSong === request && mode === 'arrangement') UI.error(error.message);
     }).finally(function () {
-      readingLiveSong = false;
-      if (M.project !== project) readLiveSong();
+      if (readingLiveSong === request) readingLiveSong = null;
     });
   }
   try { drafts = JSON.parse(localStorage.getItem(storage) || '{}'); } catch (_) {}
@@ -614,6 +612,7 @@
       el.classList.toggle('on', on); el.setAttribute('aria-pressed', String(on));
     });
     UI.sequenceWorkspaceChanged();
+    UI.refreshVisiblePatterns();
     if (!pane.hidden) {
       UI.closeLibraryPicker?.();
       readLiveSong();
@@ -669,6 +668,7 @@
     if (e.type === 'change' && ['project', 'projectRestored'].includes(e.what)) {
       preview = null; loopSelectedScene = undefined; current = 0; arrangementPosition = null; selectClip(null); history.clear();
     }
+    if (e.what === 'connection' || e.what === 'project') readingLiveSong = null;
     if (e.type === 'change' && ['project', 'playing', 'mode'].includes(e.what)) readLiveSong();
     if (e.type !== 'change' || mode !== 'arrangement') return;
     if (e.what === 'project' || e.what === 'projectRestored') render();

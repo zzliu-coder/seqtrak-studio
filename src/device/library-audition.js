@@ -14,11 +14,6 @@
     previous?.stop();
   }
 
-  function stopped() {
-    var model = ST.model;
-    return model.transportKnown && !model.playing && !model.recording && !model.recordPending && !model.sampling;
-  }
-
   function soundTarget(asset, preferred) {
     var library = window.SeqtrakLibrary;
     var compatible = target => target && !target.kit && library.compatible(asset, target);
@@ -26,8 +21,11 @@
     return ST.TRACKS.map((_, track) => library.target(track)).find(compatible);
   }
 
-  function canPlay(asset, target) {
-    return ST.hasUsbMidi() && ST.isDuplex() && stopped() && !ST.model.busy && !!soundTarget(asset, target);
+  function request(asset, preferred) {
+    var target = soundTarget(asset, preferred);
+    if (!target) return { problem: '这份素材暂无兼容轨道可试听' };
+    return { target: target, problem: ST.previewTrackSoundProblem(target.track, target.project) ||
+      (!window.SeqtrakLibrary.usable(asset) ? '刷新真机素材后可试听' : '') };
   }
 
   async function factoryBuffer(asset) {
@@ -154,13 +152,13 @@
   }
 
   async function play(asset, target) {
-    if (!canPlay(asset, target)) throw new Error('请用 USB 连接并停播后试听预置音色');
-    var to = soundTarget(asset, target);
+    var { target: to, problem } = request(asset, target);
+    if (problem) throw new Error(problem);
     return ST.previewTrackSound({
       project: to.project, track: to.track, key: to.key,
       bank: asset.bank ?? Math.floor(asset.number / 128), program: asset.program ?? asset.number % 128
     });
   }
 
-  window.SeqtrakLibraryAudition = { canPlay: canPlay, play: play, playReference: playReference, stop: stop };
+  window.SeqtrakLibraryAudition = { request: request, play: play, playReference: playReference, stop: stop };
 })();

@@ -13,16 +13,16 @@
   var NATIVE_DRUM_TIMING = -4;
   // Byte offsets are relative to one 72-byte STrk step record.
   var drumLocks = [
-    { key: 'pitchLock', code: 25, offset: 13, min: 40, max: 88 },
-    { key: 'panLock', code: 10, offset: 14, min: 0, max: 127 },
-    { key: 'attackLock', code: 73, offset: 9, min: 0, max: 127 },
-    { key: 'decayLock', code: 75, offset: 10, min: 0, max: 127 },
-    { key: 'cutoffLock', code: 74, offset: 68, min: 0, max: 127 },
-    { key: 'resonanceLock', code: 71, offset: 70, min: 0, max: 127 },
-    { key: 'reverbLock', code: 91, offset: 11, min: 0, max: 127 },
-    { key: 'delayLock', code: 94, offset: 12, min: 0, max: 127 },
-    { key: 'eqHighLock', code: 20, offset: 15, min: 40, max: 88 },
-    { key: 'eqLowLock', code: 21, offset: 16, min: 40, max: 88 }
+    { key: 'pitchLock', index: 4, code: 25, offset: 13, min: 40, max: 88 },
+    { key: 'panLock', index: 5, code: 10, offset: 14, min: 0, max: 127 },
+    { key: 'attackLock', index: 0, code: 73, offset: 9, min: 0, max: 127 },
+    { key: 'decayLock', index: 1, code: 75, offset: 10, min: 0, max: 127 },
+    { key: 'cutoffLock', index: 35, code: 74, offset: 68, min: 0, max: 127 },
+    { key: 'resonanceLock', index: 36, code: 71, offset: 70, min: 0, max: 127 },
+    { key: 'reverbLock', index: 2, code: 91, offset: 11, min: 0, max: 127 },
+    { key: 'delayLock', index: 3, code: 94, offset: 12, min: 0, max: 127 },
+    { key: 'eqHighLock', index: 6, code: 20, offset: 15, min: 40, max: 88 },
+    { key: 'eqLowLock', index: 7, code: 21, offset: 16, min: 40, max: 88 }
   ];
   // SEQTRAK cutoff codes for CC74 positions 0–127, measured on the device.
   var drumCutoffCodes = [
@@ -308,9 +308,7 @@
         if (value === 255) return;
         if (lock.code === 74) {
           var raw = (value << 8) | bytes[record + lock.offset + 1];
-          var upper = drumCutoffCodes.findIndex(function (code) { return code >= raw; });
-          value = upper < 0 ? 127 : upper;
-          if (value && raw - drumCutoffCodes[value - 1] < drumCutoffCodes[value] - raw) value--;
+          value = cutoffValue(raw);
         } else if (lock.code === 71) value = bytes[record + lock.offset + 1];
         var detail = details[step] || (details[step] = {});
         detail[lock.key] = value;
@@ -477,6 +475,13 @@
     for (var k = 0; k < by.length; k++) this.set(a + 4 + k, by[k]);
   };
 
+  function cutoffValue(raw) {
+    var upper = drumCutoffCodes.findIndex(code => code >= raw);
+    var value = upper < 0 ? 127 : upper;
+    if (value && raw - drumCutoffCodes[value - 1] < drumCutoffCodes[value] - raw) value--;
+    return value;
+  }
+  ProjImage.cutoffValue = cutoffValue;
   ProjImage.drumLocks = drumLocks;
   ProjImage.nativeDrumTiming = NATIVE_DRUM_TIMING;
   window.SeqtrakProjectImage = ProjImage;

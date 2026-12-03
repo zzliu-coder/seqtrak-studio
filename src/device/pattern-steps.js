@@ -53,6 +53,14 @@
     throw new Error('选区里有超出范围的音符或参数');
   }
 
+  // Different strikes on the same grid cell can have distinct microtiming.
+  function noteKey(note) { return (note.step * 120 + (note.tickOffset || 0)) * 128 + note.note; }
+
+  function mergeNotes(existing, updates) {
+    const incoming = new Map(updates.map(note => [noteKey(note), note]));
+    return existing.filter(note => !incoming.has(noteKey(note))).concat([...incoming.values()]);
+  }
+
   function replaceNotes(notes, start, end, replacement) {
     return notes.filter(function (note) { return note.step < start || note.step >= end; }).concat(replacement);
   }
@@ -63,5 +71,5 @@
     return { steps: shiftKeys(content.steps), details: shiftKeys(content.details) };
   }
 
-  window.SeqtrakPatternSteps = { snapshot: snapshot, validate: validate, replaceNotes: replaceNotes, shift: shift };
+  window.SeqtrakPatternSteps = { noteKey, mergeNotes, snapshot: snapshot, validate: validate, replaceNotes: replaceNotes, shift: shift };
 })();

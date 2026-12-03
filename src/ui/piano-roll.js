@@ -194,7 +194,8 @@
     var newContext = nextContext !== context, jump = requestedAnchor != null;
     if (newContext) { selected = []; anchor = 0; context = nextContext; requestedPattern = ''; }
     if (!song && !M.busy && ST.hasCurrentProject() && !ST.hasPatternContent(track, p) &&
-        requestedPattern !== context) loaded();
+        requestedPattern !== context && ST.panelReadback().patterns[track] === p &&
+        ST.canReadPatternDirectly(track, p) && !ST.hasPendingPatternEdits(track, p)) loaded();
     if (jump) { anchor = clip(requestedAnchor, 0, Math.max(0, len - 1)); requestedAnchor = null; }
     if (nextLayout === layout && jump) {
       body.scrollLeft = Math.max(0, (anchor - 2) * sw);

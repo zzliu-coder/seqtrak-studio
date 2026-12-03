@@ -19,3 +19,9 @@ codex mcp add seqtrak --env SEQTRAK_PORT=18981 -- node "<仓库绝对路径>/mcp
 ```
 
 打开桌面版并连接真机即可。需要网页入口时可打开 [Studio](http://127.0.0.1:18981/studio/)。
+
+
+## 音序写入
+
+- `set_drum_steps` 默认替换当前长度内的鼓点，保留长度之外的隐藏鼓点。`set_drum_step_detail` 按需读取当前 Pattern，修改后读回鼓格。
+- `set_synth_notes` 在停播时支持 8–11 号轨当前 Pattern 的 MIDI 批量写入和替换。改变长度、编辑其他 Pattern 等操作可能需要工程传输。`replace=false` 按音高和精确起始时间合并，保留同格不同微时序的重复音。

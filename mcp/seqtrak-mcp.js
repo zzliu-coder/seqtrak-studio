@@ -36,8 +36,10 @@ const createBluetoothRoute = require('../tools/studio-bluetooth.cjs');
 const createWifiScanRoute = require('../tools/studio-wifi-scan.cjs');
 const createFactoryPreviewRoute = require('../tools/studio-factory-previews.cjs');
 
-const PORT = parseInt(process.env.SEQTRAK_PORT || '8787', 10);
+const contract = require('./bridge-contract.cjs');
+const configuredPort = parseInt(process.env.SEQTRAK_PORT || '8787', 10);
 const NAME = 'seqtrak-mcp';
+let PORT = configuredPort;
 const VERSION = '1.0.0';
 const SUPPORTED_PROTOCOLS = ['2024-11-05', '2025-03-26', '2025-06-18'];
 const DEFAULT_PROTOCOL = '2024-11-05';
@@ -353,7 +355,7 @@ const REFERENCE = {
     len: 'Synth note length "len" is in steps: 1 = 16th, 2 = 8th, 4 = quarter, 16 = one bar. Fractions allowed (0.5 = 32nd).',
     velocity: '1–127, default 100. Use ~110–127 for accents and ~50–80 for ghost notes.',
     drumWrites: 'Drum tracks (1–7) are written instantly, step by step.',
-    synthWrites: 'An individual upsert on the active, synchronized physical note tracks (8–11) can use MIDI. Batch full replacements in one set_synth_notes call per Pattern.',
+    synthWrites: 'Use one set_synth_notes call per Pattern. On active tracks 8–11, supported batches use MIDI while stopped. Merge matches pitch and exact start tick.',
   },
   tracks: TRACKS.map((t, i) => ({ track: i + 1, name: t.name, type: t.type, midiChannel: i + 1, aliases: t.aliases })),
   ccs: [
@@ -630,6 +632,8 @@ const bridge = {
     return {
       server: NAME,
       version: VERSION,
+      bridgeProtocol: contract.revision,
+      configuredPort,
       mode,
       pid: process.pid,
       port: PORT,
@@ -1390,7 +1394,7 @@ const TOOLS = [
     description:
       'Write a drum pattern on drum track 1–7 (kick, snare, clap, hat1, hat2, perc1, perc2). Steps are 1-based 16th notes; one bar = 16 steps. ' +
       'Examples: four-on-the-floor kick = [1,5,9,13]; backbeat snare/clap = [5,13]; off-beat open hat = [3,7,11,15]; 16th closed hats = [1..16]. ' +
-      'By default (replace = true) the given steps REPLACE everything in that track’s pattern; empty steps + replace clears it. Written instantly.',
+      'By default replace=true replaces hits within the active Pattern length. Empty steps clear that range. Hidden steps outside it are preserved. Stop playback for batch edits.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1439,7 +1443,7 @@ const TOOLS = [
   },
   {
     name: 'set_drum_step_detail',
-    description: 'Edit an existing Drum hit in the active Pattern. microTiming is -60…59 ticks, substep 0…4 and probability 0…7. Pitch and EQ locks use 40…88 (center 64). Other parameter locks use 0…127.',
+    description: 'Read the active Pattern as needed and verify edits to an existing Drum hit. microTiming is -60…59 ticks, substep 0…4 and probability 0…7. Pitch and EQ locks use 40…88 (center 64). Other parameter locks use 0…127.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1457,8 +1461,8 @@ const TOOLS = [
       if (!Object.hasOwn(DRUM_STEP_RANGES, a.field)) throw new ToolError('Unknown drum step field.');
       const range = DRUM_STEP_RANGES[a.field];
       const value = int(a.value, 'value', range[0], range[1]);
-      const result = await pageCall('set_drum_step_detail', 'setDrumStepDetail', { track, step, field: a.field, value }, T_FAST);
-      return done(`${tlabel(track)}, step ${step + 1}: change sent`, result);
+      const result = await pageCall('set_drum_step_detail', 'setDrumStepDetail', { track, step, field: a.field, value }, T_SLOW);
+      return done(`${tlabel(track)}, step ${step + 1}: updated`, result);
     },
   },
   {
@@ -1536,7 +1540,7 @@ const TOOLS = [
     name: 'set_synth_notes',
     description:
       'Write notes on Synth, DX, and Sampler tracks, including converted Synth tracks. Each note: step (1-based 16th, 1 bar = 16 steps), note (MIDI number or name, Yamaha octaves C3 = 60; bass lines usually C1–C2), vel (1–127, default 100), len (steps, default 1; 4 = quarter, 16 = bar). Several notes on the same step = chord. ' +
-      'A single upsert (replace=false) on a synchronized active synth Pattern uses MIDI when supported. Batch edits and full replacements use a project transfer. replace=true (default) replaces the pattern’s notes.',
+      'On active tracks 8–11, supported changes including batches and replacements use MIDI when stopped and length is unchanged. Other edits can require a project transfer. replace=true (default) replaces notes. replace=false merges by pitch and exact start tick, including tickOffset.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2410,22 +2414,21 @@ function becomeOwner() {
 
 async function becomeOwnerInner() {
   try {
+    PORT = await contract.selectPort(configuredPort, process.env.SEQTRAK_BIND_PORT);
     servers.push(await listenOn('127.0.0.1'));
   } catch (e) {
     if (e && e.code === 'EADDRINUSE') {
       let info = null;
       try { info = (await httpJson('GET', '/status', undefined, 2000)).body; } catch (_) { info = null; }
-      if (info && typeof info === 'object' && info.server === NAME) {
+      if (contract.compatible(info, configuredPort, PORT)) {
         mode = 'proxy';
         log(`port ${PORT} is held by another ${NAME} (pid ${info.pid}); running in proxy mode`);
       } else {
         mode = 'unavailable';
-        lastListenError = 'the port is in use by another program';
         log(`port ${PORT} is in use by another program; bridge unavailable`);
       }
     } else {
       mode = 'unavailable';
-      lastListenError = (e && (e.code || e.message)) || 'unknown error';
       log('cannot start HTTP bridge:', e && e.message);
     }
     return mode;
