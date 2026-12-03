@@ -3,19 +3,19 @@
  * seqtrak-mcp.js — MCP server + Web bridge for Yamaha SEQTRAK
  * -----------------------------------------------------------
  *  AI client (Claude Desktop)  ⇄  stdio (MCP JSON-RPC, newline-delimited)  ⇄  this process
- *  this process  ⇄  http://127.0.0.1:8787  ⇄  Chrome page (bridge-client.js + window.ST)  ⇄  Web MIDI  ⇄  SEQTRAK
+ *  this process  ⇄  http://127.0.0.1:18981  ⇄  Chrome page (bridge-client.js + window.ST)  ⇄  Web MIDI  ⇄  SEQTRAK
  *
  *  - No npm dependencies. Node.js >= 18.
  *  - stdout is reserved for MCP messages. All logging goes to stderr.
  *  - Commands to the page go out via Server-Sent Events (GET /events); the page answers with POST /result
  *    and pushes its state with POST /state.
  *  - Commands are serialized: only one command is in flight on the page at a time.
- *  - If port 8787 is already held by another seqtrak-mcp instance, this instance runs in "proxy" mode and
+ *  - If port 18981 is already held by another seqtrak-mcp instance, this instance runs in "proxy" mode and
  *    forwards tool calls to it (POST /tool).
  *
  *  Run:   node seqtrak-mcp.js                 (normal: MCP over stdio + HTTP bridge)
  *         node seqtrak-mcp.js --bridge-only   (HTTP bridge only, for testing with curl / the monitor page)
- *  Env:   SEQTRAK_PORT=8787
+ *  Env:   SEQTRAK_PORT=18981
  *
  *  Index conventions:
  *   - AI-facing tool arguments are 1-based (track 1–11, pattern 1–6, project 1–8, step 1–128).
@@ -24,7 +24,7 @@
  */
 'use strict';
 
-const { PORT, NAME, VERSION, log, safeJson } = require('./runtime');
+const { PORT, NAME, VERSION, log } = require('./runtime');
 const { TOOLS, TOOL_MAP } = require('./tools');
 const { becomeOwner, runTool, close } = require('./bridge/http');
 
@@ -72,7 +72,7 @@ async function handleRpc(msg) {
         const name = params.name;
         if (typeof name !== 'string' || !TOOL_MAP.has(name)) return rpcError(id, -32602, `Unknown tool: ${name}`);
         const args = params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments) ? params.arguments : {};
-        log(`tools/call ${name} ${safeJson(args)}`);
+        log(`tools/call ${name}`);
         return rpcResult(id, await runTool(name, args));
       }
       case 'resources/list':
@@ -163,6 +163,7 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 if (!BRIDGE_ONLY) startStdio();
 becomeOwner().then(m => {
   if (BRIDGE_ONLY && m !== 'owner') {
+    if (m === 'proxy') { log(`Studio is running at http://127.0.0.1:${PORT}/studio/`); process.exit(0); }
     log(`--bridge-only: could not own port ${PORT} (mode ${m}); exiting`);
     process.exit(1);
   }

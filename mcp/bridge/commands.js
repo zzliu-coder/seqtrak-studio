@@ -235,7 +235,7 @@ const bridge = {
     if (current?.state && (current === client || current !== previous)) this.setState(current.state);
   },
 
-  status(mode, port = PORT) {
+  status(mode) {
     return {
       server: NAME,
       version: VERSION,
@@ -243,7 +243,7 @@ const bridge = {
       configuredPort: PORT,
       mode,
       pid: process.pid,
-      port,
+      port: PORT,
       pageConnected: this.pageConnected(),
       clients: Array.from(this.clients.values()).map(c => ({ id: c.id, origin: c.origin, ua: c.ua, connectedAt: c.connectedAt, ready: !!c.ready })),
       primary: this.primary() ? this.primary().id : null,

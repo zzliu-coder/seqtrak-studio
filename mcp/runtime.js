@@ -2,9 +2,9 @@
 
 /* MCP server identity and the shared tool result format. */
 
-const PORT = parseInt(process.env.SEQTRAK_PORT || '8787', 10);
+const PORT = require('./bridge-contract.cjs').selectPort();
 const NAME = 'seqtrak-mcp';
-const VERSION = '1.0.0';
+const VERSION = require('node:fs').readFileSync(require('node:path').join(__dirname, '../VERSION'), 'utf8').trim();
 
 function safeJson(v) {
   try { return JSON.stringify(v); } catch (_) { return String(v); }

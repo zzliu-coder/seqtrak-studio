@@ -5,11 +5,13 @@
 ## 启动 Studio
 
 1. 下载或克隆本仓库，安装 Node.js 22 或更新版本。
-2. 在仓库根目录运行 `node tools/studio-wifi.cjs`。
-3. 用 Chrome 打开 [Studio](http://127.0.0.1:8769/)。用 USB 数据线接机器，在 Studio 顶栏连接 MIDI，允许浏览器访问设备。
+2. 在仓库根目录运行 `node mcp/seqtrak-mcp.js --bridge-only`。
+3. 用 Chrome 打开 [Studio](http://127.0.0.1:18981/studio/)。用 USB 数据线接机器，在 Studio 顶栏连接 MIDI，允许浏览器访问设备。
 4. Windows 的真机连接先用 USB。按 [Yamaha 连接指南](https://manual.yamaha.com/mi/de/seqtrak/en/SEQTRAK_user_guide_En_D0_015.html) 安装 Yamaha Steinberg USB Driver。Windows 真机流程需在目标电脑实测。
 
 桌面版、网页和 MCP 共用此仓库的源码。更新后重启 Studio 即可载入新版本。出厂音色名称和分类随源码提供。完整的离线试听片段需要在本机另外准备，仓库里的生成脚本目前适配 macOS 的 Yamaha App。
+
+网页、桌面和 Codex 共用一个 MCP 服务。需要指定真机 IPv4 地址时，启动服务前设置 `SEQTRAK_WIFI_HOST`。
 
 ## 安装 macOS 桌面版
 

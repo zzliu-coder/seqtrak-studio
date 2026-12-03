@@ -7,7 +7,6 @@ const { repository, port, bridgePort } = require('./studio-location.json');
 const name = 'SEQTRAK Studio';
 const origin = 'http://127.0.0.1:' + port;
 const bridgeContract = require(join(repository, 'mcp', 'bridge-contract.cjs'));
-let boundPort;
 const serviceEntry = join(repository, 'mcp', 'seqtrak-mcp.js');
 const relayEntry = join(repository, 'tools', 'studio-desktop-relay.cjs');
 let server;
@@ -23,7 +22,7 @@ function openExternal(url) {
 }
 
 async function bridgeAvailable() {
-  const response = await fetch('http://127.0.0.1:' + boundPort + '/status', {
+  const response = await fetch('http://127.0.0.1:' + bridgePort + '/status', {
     redirect: 'manual', signal: AbortSignal.timeout(1000)
   }).catch(error => {
     if (error.cause?.code === 'ECONNREFUSED') return null;
@@ -31,8 +30,8 @@ async function bridgeAvailable() {
   });
   if (!response) return false;
   const status = response.ok && await response.json().catch(() => null);
-  if (status?.server !== 'seqtrak-mcp') throw new Error('端口 ' + boundPort + ' 已被其他程序占用。');
-  if (!bridgeContract.compatible(status, bridgePort, boundPort)) throw new Error('SEQTRAK 桥接配置或版本已变化，请重新打开 Studio');
+  if (status?.server !== 'seqtrak-mcp') throw new Error('端口 ' + bridgePort + ' 已被其他程序占用。');
+  if (!bridgeContract.compatible(status, bridgePort)) throw new Error('SEQTRAK 桥接配置或版本已变化，请重新打开 Studio');
   return true;
 }
 
@@ -42,7 +41,7 @@ function ensureBridge() {
     if (!server) {
       server = utilityProcess.fork(serviceEntry, ['--bridge-only'], {
         cwd: repository,
-        env: { ...process.env, SEQTRAK_PORT: String(bridgePort), SEQTRAK_BIND_PORT: String(boundPort) },
+        env: { ...process.env, SEQTRAK_PORT: String(bridgePort) },
         stdio: 'inherit',
         serviceName: name + ' MCP'
       });
@@ -62,9 +61,8 @@ async function openStudio() {
   if (!existsSync(serviceEntry) || !existsSync(relayEntry)) {
     throw new Error('找不到 Studio 源码。请用安装脚本指定当前源码目录后重新安装。');
   }
-  boundPort = await bridgeContract.selectPort(bridgePort);
   await ensureBridge();
-  relay = require(relayEntry)(origin, 'http://127.0.0.1:' + boundPort);
+  relay = require(relayEntry)(origin, 'http://127.0.0.1:' + bridgePort);
   await new Promise((resolve, reject) => {
     relay.once('error', reject);
     relay.listen(port, '127.0.0.1', resolve);

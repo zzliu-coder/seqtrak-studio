@@ -5,7 +5,8 @@ source_dir=${0:A:h}
 repository=${1:-"$HOME/Desktop/seqtrak"}
 runtime=${2:-""}
 destination="$HOME/Applications/SEQTRAK Studio.app"
-bridge_port=${SEQTRAK_PORT:-18981}
+bridge_port=$(node -p 'require(process.argv[1]).selectPort()' "$repository/mcp/bridge-contract.cjs")
+studio_version=$(cat "$repository/VERSION")
 version=45.5.0
 arch=$(uname -m)
 if [[ "$arch" == x86_64 ]]; then arch=x64; fi
@@ -39,8 +40,8 @@ plist="$bundle/Contents/Info.plist"
 plutil -replace CFBundleIdentifier -string io.seqtrakstudio.dock "$plist"
 plutil -replace CFBundleName -string 'SEQTRAK Studio' "$plist"
 plutil -replace CFBundleDisplayName -string 'SEQTRAK Studio' "$plist"
-plutil -replace CFBundleShortVersionString -string '1.0.5' "$plist"
-plutil -replace CFBundleVersion -string '45.5.5' "$plist"
+plutil -replace CFBundleShortVersionString -string "$studio_version" "$plist"
+plutil -replace CFBundleVersion -string '45.5.6' "$plist"
 plutil -replace CFBundleIconFile -string 'Studio-Selected.icns' "$plist"
 plutil -replace NSBluetoothAlwaysUsageDescription -string '连接 SEQTRAK 的蓝牙 MIDI。' "$plist"
 plutil -replace NSBluetoothPeripheralUsageDescription -string '连接 SEQTRAK 的蓝牙 MIDI。' "$plist"
@@ -55,11 +56,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const [dir, repository, port] = process.argv.slice(2);
 const bridgePort = Number(port);
-if (!Number.isInteger(bridgePort) || bridgePort < 1024 || bridgePort > 65535 || bridgePort === 18982) {
-  throw new Error('SEQTRAK_PORT 必须是独立于 App 18982 端口的有效 MCP 端口');
-}
 fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
-  name: 'seqtrak-studio-dock', productName: 'SEQTRAK Studio', version: '1.0.5', main: 'main.cjs'
+  name: 'seqtrak-studio-dock', productName: 'SEQTRAK Studio', version: fs.readFileSync(path.join(repository, 'VERSION'), 'utf8').trim(), main: 'main.cjs'
 }));
 fs.writeFileSync(path.join(dir, 'studio-location.json'), JSON.stringify({
   repository: fs.realpathSync(repository), port: 18982, bridgePort

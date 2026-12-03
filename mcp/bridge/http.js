@@ -11,13 +11,12 @@ const createWifiScanRoute = require('../../tools/studio-wifi-scan.cjs');
 const createFactoryPreviewRoute = require('../../tools/studio-factory-previews.cjs');
 const isStudioSource = require('../../tools/studio-source.cjs');
 
-const { PORT: configuredPort, NAME, errorResult, log, safeJson } = require('../runtime');
+const { PORT, NAME, errorResult, log, safeJson } = require('../runtime');
 const { TOOL_MAP, runToolLocal } = require('../tools');
 const { humanizeState } = require('../tools/model');
 const bridge = require('./commands');
 
 const contract = require('../bridge-contract.cjs');
-let PORT = configuredPort;
 const MAX_BODY = 20 * 1024 * 1024;
 
 let mode = 'starting';  // 'owner' | 'proxy' | 'unavailable' | 'starting'
@@ -49,7 +48,7 @@ function sendJson(res, code, obj, headers) {
 }
 
 const CORS = { 'Access-Control-Allow-Origin': '*' };
-const PREFLIGHT_OK = new Set(['/events', '/result', '/state', '/status', '/bridge-client.js']);
+const PREFLIGHT_OK = new Set(['/events', '/result', '/state', '/status']);
 const STUDIO_ROOT = path.resolve(__dirname, '../..');
 const STUDIO_MIME = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.md': 'text/plain' };
 
@@ -61,7 +60,9 @@ function isHostedStudio(req) {
 }
 
 const allowDeviceRequest = req => isHostedStudio(req) && req.headers.origin === `http://${req.headers.host}`;
-const wifiRoutes = createWifiRoutes({ allowRequest: allowDeviceRequest });
+const fixedHost = process.env.SEQTRAK_WIFI_HOST;
+if (fixedHost && !require('node:net').isIPv4(fixedHost)) throw new Error('SEQTRAK_WIFI_HOST 需要真机 IPv4 地址');
+const wifiRoutes = createWifiRoutes({ fixedHost, allowRequest: allowDeviceRequest });
 const bluetoothRoute = createBluetoothRoute(allowDeviceRequest);
 const wifiScanRoute = createWifiScanRoute(allowDeviceRequest);
 const factoryPreviewRoute = createFactoryPreviewRoute(isHostedStudio);
@@ -97,7 +98,7 @@ async function handleHttp(req, res) {
         if (bytes) {
           if (relative === 'seqtrak-studio.html') {
             const bluetooth = process.platform === 'darwin' ? '<meta name="seqtrak-local-bluetooth"><meta name="seqtrak-local-wifi-scan">' : '';
-            bytes = bytes.toString().replace('</head>', '<meta name="seqtrak-local-wifi" content="discover">' + bluetooth + '</head>');
+            bytes = bytes.toString().replace('</head>', '<meta name="seqtrak-local-wifi" content="' + (fixedHost ? 'fixed' : 'discover') + '">' + bluetooth + '</head>');
           }
           res.writeHead(200, { 'Content-Type': STUDIO_MIME[path.extname(relative)] + '; charset=utf-8', 'Cache-Control': 'no-cache' });
           res.end(bytes);
@@ -141,24 +142,13 @@ async function handleHttp(req, res) {
       return;
     }
 
-    if (req.method === 'GET' && p === '/status') { sendJson(res, 200, bridge.status(mode, PORT), CORS); return; }
+    if (req.method === 'GET' && p === '/status') { sendJson(res, 200, bridge.status(mode), CORS); return; }
 
     if (req.method === 'GET' && p === '/state') {
       sendJson(res, 200, { at: bridge.lastStateAt || null, state: bridge.lastState, humanized: humanizeState(bridge.lastState) }, CORS);
       return;
     }
 
-    if (req.method === 'GET' && p === '/bridge-client.js') {
-      fs.readFile(path.join(STUDIO_ROOT, 'mcp/bridge-client.js'), (err, data) => {
-        if (err) { res.writeHead(404, CORS); res.end('bridge-client.js not found next to seqtrak-mcp.js'); return; }
-        res.writeHead(200, Object.assign({ 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' }, CORS));
-        res.end(data);
-      });
-      return;
-    }
-
-    // Tool execution endpoint for proxy instances and curl testing.
-    // Deliberately NOT CORS-enabled and rejects browser requests (Origin header) so random web pages cannot drive the device.
     if (req.method === 'POST' && p === '/tool') {
       if (req.headers.origin) { sendJson(res, 403, { error: 'forbidden from browsers' }); return; }
       if (!String(req.headers['content-type'] || '').includes('application/json')) { sendJson(res, 415, { error: 'Content-Type must be application/json' }); return; }
@@ -235,13 +225,12 @@ function becomeOwner() {
 
 async function becomeOwnerInner() {
   try {
-    PORT = await contract.selectPort(configuredPort, process.env.SEQTRAK_BIND_PORT);
     servers.push(await listenOn('127.0.0.1'));
   } catch (e) {
     if (e && e.code === 'EADDRINUSE') {
       let info = null;
       try { info = (await httpJson('GET', '/status', undefined, 2000)).body; } catch (_) { info = null; }
-      if (contract.compatible(info, configuredPort, PORT)) {
+      if (contract.compatible(info, PORT)) {
         mode = 'proxy';
         log(`port ${PORT} is held by another ${NAME} (pid ${info.pid}); running in proxy mode`);
       } else {

@@ -33,27 +33,25 @@ async function start(t, entry, args, env, logStream, readyText) {
 
 const processExec = process.execPath;
 
-test('Studio dependencies load through the MCP, Wi-Fi and desktop HTTP entry points', { timeout: 15000 }, async t => {
+test('Studio dependencies load through the shared web and desktop HTTP entry points', { timeout: 15000 }, async t => {
   const mcpPort = await reservePort();
-  const wifiPort = await reservePort();
   const desktopPort = await reservePort();
   const mcp = `http://127.0.0.1:${mcpPort}`;
-  const wifi = `http://127.0.0.1:${wifiPort}`;
   const desktop = `http://127.0.0.1:${desktopPort}`;
-  await Promise.all([
-    start(t, 'mcp/seqtrak-mcp.js', ['--bridge-only'], { ...process.env, SEQTRAK_PORT: String(mcpPort) }, 'stderr', 'bridge listening'),
-    start(t, 'tools/studio-wifi.cjs', ['', String(wifiPort)], process.env, 'stdout', 'SEQTRAK Studio '),
-  ]);
+  await start(t, 'mcp/seqtrak-mcp.js', ['--bridge-only'], { ...process.env, SEQTRAK_PORT: String(mcpPort) }, 'stderr', 'bridge listening');
   const relay = createDesktopRelay(desktop, mcp).listen(desktopPort, '127.0.0.1');
   t.after(() => { relay.closeAllConnections(); return new Promise(resolve => relay.close(resolve)); });
   await once(relay, 'listening');
 
+  const status = await Promise.all([mcp, desktop].map(url => fetch(url + '/status').then(r => r.json())));
+  assert.equal(status[0].pid, status[1].pid);
+  assert.equal(status[0].port, mcpPort);
   const source = await readFile(path.join(root, 'seqtrak-studio.html'), 'utf8');
   const references = html => [...html.matchAll(/<(script|link)\b[^>]+\b(?:src|href)="([^"]+)"/g)].map(match => [match[1], match[2]]);
   const expected = references(source);
   assert.ok(expected.some(([tag]) => tag === 'script'));
   assert.ok(expected.some(([tag]) => tag === 'link'));
-  await Promise.all([mcp + '/studio/', wifi + '/', desktop + '/studio/'].map(async url => {
+  await Promise.all([mcp + '/studio/', desktop + '/studio/'].map(async url => {
     const page = await fetch(url);
     assert.equal(page.status, 200, url);
     assert.match(page.headers.get('content-type'), /^text\/html\b/);

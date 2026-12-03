@@ -19,6 +19,7 @@ function startBridge({ studio, ui, scripts = [], post }) {
   };
   const context = vm.createContext({
     window,
+    location: { origin: 'http://studio.test' },
     document: { readyState: 'complete', addEventListener() {} },
     navigator: { platform: 'MacIntel' },
     fetch(url, { body }) { return Promise.resolve(post(new URL(url).pathname, JSON.parse(body))); },
