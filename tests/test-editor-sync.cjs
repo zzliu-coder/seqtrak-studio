@@ -32,7 +32,7 @@ function editor() {
   const ctx = { ST, UI, AbortController, addEventListener(name, fn) { events[name] = fn; },
     setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } };
   ctx.window = ctx;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/ui/editor.js'), 'utf8'), ctx);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../src/sequencer/editor.js'), 'utf8'), ctx);
   const change = (what, fields) => events.device({ type: 'change', src: 'machine', what, ...fields });
   return { reads, UI, ST, model, panel, change,
     disconnect() { known = online = full = false; panel.patterns = []; confirmed.clear(); change('connection'); },

@@ -1,4 +1,4 @@
-// Run with node --test tools/test-sample-pack.cjs. No instrument is needed.
+// Run with node --test tests/test-sample-pack.cjs. No instrument is needed.
 'use strict';
 
 const assert = require('node:assert/strict');

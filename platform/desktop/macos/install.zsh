@@ -10,7 +10,7 @@ studio_version=$(cat "$repository/VERSION")
 version=45.5.0
 arch=$(uname -m)
 if [[ "$arch" == x86_64 ]]; then arch=x64; fi
-if [[ ! -r "$repository/mcp/seqtrak-mcp.js" || ! -r "$repository/tools/studio-desktop-relay.cjs" ]]; then
+if [[ ! -r "$repository/mcp/seqtrak-mcp.js" || ! -r "$repository/platform/desktop/studio-desktop-relay.cjs" ]]; then
   echo "找不到 Studio 源码目录：$repository" >&2
   exit 1
 fi
@@ -41,7 +41,7 @@ plutil -replace CFBundleIdentifier -string io.seqtrakstudio.dock "$plist"
 plutil -replace CFBundleName -string 'SEQTRAK Studio' "$plist"
 plutil -replace CFBundleDisplayName -string 'SEQTRAK Studio' "$plist"
 plutil -replace CFBundleShortVersionString -string "$studio_version" "$plist"
-plutil -replace CFBundleVersion -string '45.5.6' "$plist"
+plutil -replace CFBundleVersion -string "$studio_version" "$plist"
 plutil -replace CFBundleIconFile -string 'Studio-Selected.icns' "$plist"
 plutil -replace NSBluetoothAlwaysUsageDescription -string '连接 SEQTRAK 的蓝牙 MIDI。' "$plist"
 plutil -replace NSBluetoothPeripheralUsageDescription -string '连接 SEQTRAK 的蓝牙 MIDI。' "$plist"

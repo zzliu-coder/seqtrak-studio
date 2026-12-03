@@ -6,5 +6,5 @@ node_modules/
 /evidence/
 /dist/
 /kick-before.json
-/tools/fixtures/project-*.json
-/tools/fixtures/project-*.json.gz
+/tests/fixtures/project-*.json
+/tests/fixtures/project-*.json.gz

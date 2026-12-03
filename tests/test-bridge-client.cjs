@@ -106,7 +106,7 @@ test('MCP sound writes are available to Studio undo and Studio changes are visib
   };
   const bridge = startBridge({
     ui,
-    scripts: ['src/device/project-image.js', 'src/device/pattern-steps.js', 'src/ui/arrangement-edit.js', 'src/ui/sound-history.js'],
+    scripts: ['src/project/project-image.js', 'src/sequencer/pattern-steps.js', 'src/arrangement/arrangement-edit.js', 'src/sound/sound-history.js'],
     studio: {
       model: { project: 6, tracks: [track] },
       connection: { session: 1 },

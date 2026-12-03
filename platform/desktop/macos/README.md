@@ -1,4 +1,8 @@
-# SEQTRAK Studio 的 Dock 版
+# SEQTRAK Studio 的 macOS 桌面版
+
+[架构地图](../../../docs/架构地图.md) · [版本记录](../../../docs/开发进度.md)
+
+从 1.1.0 或更早版本升级需要重装启动器。退出 App 并重启旧 MCP 服务后，在仓库根目录运行 `zsh platform/desktop/macos/install.zsh "$PWD"`。安装脚本读取仓库的 VERSION。
 
 安装位置为 `~/Applications/SEQTRAK Studio.app`。打开 App、接上 SEQTRAK 后，Codex 可通过原来的 `seqtrak` MCP 读取真机。从 Dock 退出 App 时，只关闭 App 自己启动的服务。
 

@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SEQTRAK STUDIO</title>
-<link rel="stylesheet" href="src/styles/studio.css">
-<link rel="stylesheet" href="src/styles/machine.css">
-<link rel="stylesheet" href="src/styles/guide.css">
-<link rel="stylesheet" href="src/styles/sequencer.css">
-<link rel="stylesheet" href="src/styles/library.css">
+<link rel="stylesheet" href="src/shared/studio.css">
+<link rel="stylesheet" href="src/machine/machine.css">
+<link rel="stylesheet" href="src/lessons/guide.css">
+<link rel="stylesheet" href="src/sequencer/sequencer.css">
+<link rel="stylesheet" href="src/library/library.css">
 </head>
 <body>
 <header class="top">
@@ -309,68 +309,74 @@
     <button class="btn ghost confirm-apply" id="confirmApply" value="apply"></button>
   </form>
 </dialog>
-<script src="src/device/project-image.js"></script>
-<script src="src/device/pattern-steps.js"></script>
-<script src="src/device/project-archive.js"></script>
-<script src="src/device/yamaha-project-archive.js"></script>
+<script src="src/project/project-image.js"></script>
+<script src="src/sequencer/pattern-steps.js"></script>
+<script src="src/project/project-archive.js"></script>
+<script src="src/project/yamaha-project-archive.js"></script>
 <script src="src/device/midi.js"></script>
-<script src="src/device/connection.js"></script>
-<script src="src/device/content-catalog.js"></script>
-<script src="src/device/sample-waveform.js"></script>
-<script src="src/device/sampler-trim.js"></script>
-<script src="src/device/sampler-tone.js"></script>
-<script src="src/device/wav-import.js"></script>
-<script src="src/device/sound-import.js"></script>
-<script src="src/device/project-transfer.js"></script>
-<script src="src/device/project-store.js"></script>
-<script src="src/device/mixer.js"></script>
-<script src="src/device/effect-types.js"></script>
-<script src="src/device/effects.js"></script>
-<script src="src/device/arrangement-workflow.js"></script>
-<script src="src/device/panel-state.js"></script>
-<script src="src/device/playback-clock.js"></script>
-<script src="src/device/project-io.js"></script>
-<script src="src/device/draft-writer.js"></script>
-<script src="src/device/studio.js"></script>
-<script src="src/device/wifi-transfer.js"></script>
-<script src="src/device/wifi-profiles.js"></script>
-<script src="src/device/connection-setup.js"></script>
-<script src="src/device/file-operations.js"></script>
+<script src="src/device/parameters.js"></script>
+<script src="src/connection/connection.js"></script>
+<script src="src/library/content-catalog.js"></script>
+<script src="src/library/sample-waveform.js"></script>
+<script src="src/sound/sampler-trim.js"></script>
+<script src="src/sound/sampler-tone.js"></script>
+<script src="src/library/wav-import.js"></script>
+<script src="src/library/sound-import.js"></script>
+<script src="src/project/project-transfer.js"></script>
+<script src="src/project/project-store.js"></script>
+<script src="src/sound/mixer.js"></script>
+<script src="src/sound/effect-types.js"></script>
+<script src="src/sound/effects.js"></script>
+<script src="src/arrangement/arrangement-workflow.js"></script>
+<script src="src/machine/panel-state.js"></script>
+<script src="src/playback/playback-clock.js"></script>
+<script src="src/project/project-io.js"></script>
+<script src="src/project/draft-writer.js"></script>
+<script src="src/arrangement/song.js"></script>
+<script src="src/connection/wifi-session.js"></script>
+<script src="src/sound/sound-buffer.js"></script>
+<script src="src/playback/audition.js"></script>
+<script src="src/sequencer/live-pattern.js"></script>
+<script src="src/studio.js"></script>
+<script src="src/connection/wifi-transfer.js"></script>
+<script src="src/connection/wifi-profiles.js"></script>
+<script src="src/connection/connection-setup.js"></script>
+<script src="src/library/file-operations.js"></script>
 <script src="src/device/factory-sounds.js"></script>
-<script src="src/device/asset-library.js"></script>
-<script src="src/device/library-audition.js"></script>
-<script src="src/ui/shared.js"></script>
-<script src="src/ui/studio-playback.js"></script>
-<script src="src/ui/device-settings.js"></script>
-<script src="src/ui/editor.js"></script>
-<script src="src/ui/panel-rules.js"></script>
-<script src="src/ui/playback-controls.js"></script>
-<script src="src/ui/arrangement-edit.js"></script>
-<script src="src/ui/sound-history.js"></script>
-<script src="src/ui/effects.js"></script>
-<script src="src/ui/fx-strips.js"></script>
-<script src="src/ui/sampler-edit.js"></script>
-<script src="src/ui/machine.js"></script>
-<script src="src/ui/lessons/lesson-score.js"></script>
-<script src="src/ui/lessons/lesson-walkthrough-start.js"></script>
-<script src="src/ui/lessons/lesson-walkthrough-melody.js"></script>
-<script src="src/ui/lessons/lesson-walkthrough-finish.js"></script>
-<script src="src/ui/lessons/lesson-panel.js"></script>
-<script src="src/ui/lessons/lesson-audio.js"></script>
-<script src="src/ui/piano-roll.js"></script>
-<script src="src/ui/step-window.js"></script>
-<script src="src/ui/sequence-inspector.js"></script>
-<script src="src/ui/step-detail.js"></script>
-<script src="src/ui/sequencer.js"></script>
-<script src="src/ui/palette-comparison.js"></script>
-<script src="src/ui/arrangement.js"></script>
-<script src="src/ui/lessons/lessons.js"></script>
-<script src="src/ui/lessons/lesson-reference.js"></script>
-<script src="src/ui/project-archive.js"></script>
-<script src="src/ui/wifi-setup.js"></script>
-<script src="src/ui/wireless-connection.js"></script>
-<script src="src/ui/content-catalog.js"></script>
-<script src="src/ui/start.js"></script>
+<script src="src/library/asset-library.js"></script>
+<script src="src/library/library-audition.js"></script>
+<script src="src/shared/shared.js"></script>
+<script src="src/playback/transport.js"></script>
+<script src="src/device/device-settings.js"></script>
+<script src="src/sequencer/editor.js"></script>
+<script src="src/machine/panel-rules.js"></script>
+<script src="src/playback/playback-controls.js"></script>
+<script src="src/arrangement/arrangement-edit.js"></script>
+<script src="src/sound/sound-history.js"></script>
+<script src="src/sound/effects-view.js"></script>
+<script src="src/sound/fx-strips.js"></script>
+<script src="src/sound/sampler-edit.js"></script>
+<script src="src/machine/machine.js"></script>
+<script src="src/lessons/lesson-score.js"></script>
+<script src="src/lessons/lesson-walkthrough-start.js"></script>
+<script src="src/lessons/lesson-walkthrough-melody.js"></script>
+<script src="src/lessons/lesson-walkthrough-finish.js"></script>
+<script src="src/lessons/lesson-panel.js"></script>
+<script src="src/lessons/lesson-audio.js"></script>
+<script src="src/sequencer/piano-roll.js"></script>
+<script src="src/sequencer/step-window.js"></script>
+<script src="src/sequencer/sequence-inspector.js"></script>
+<script src="src/sequencer/step-detail.js"></script>
+<script src="src/sequencer/sequencer.js"></script>
+<script src="src/library/palette-comparison.js"></script>
+<script src="src/arrangement/arrangement.js"></script>
+<script src="src/lessons/lessons.js"></script>
+<script src="src/lessons/lesson-reference.js"></script>
+<script src="src/project/archive-view.js"></script>
+<script src="src/connection/wifi-setup.js"></script>
+<script src="src/connection/wireless-connection.js"></script>
+<script src="src/library/catalog-view.js"></script>
+<script src="src/shared/start.js"></script>
 <script src="mcp/file-actions.js"></script>
 <script src="mcp/bridge-client.js" data-overlay="off"></script>
 </body>

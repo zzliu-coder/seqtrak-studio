@@ -6,7 +6,7 @@ const http = require('node:http');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { test } = require('node:test');
-const createDesktopRelay = require('./studio-desktop-relay.cjs');
+const createDesktopRelay = require('../platform/desktop/studio-desktop-relay.cjs');
 
 const root = path.resolve(__dirname, '..');
 

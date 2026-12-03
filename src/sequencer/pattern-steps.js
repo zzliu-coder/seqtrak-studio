@@ -4,6 +4,12 @@
   var lockKeys = window.SeqtrakProjectImage.drumLocks.map(function (lock) { return lock.key; });
   var detailKeys = ['microTiming', 'substep', 'probability'].concat(lockKeys);
 
+  // A ruler selection can wrap a shorter drum lane. Match sequenceScore's phase.
+  function* drumCells(length, range) {
+    const start = range?.start ?? 0, count = Math.min(length, range?.length ?? length);
+    for (let i = 0; i < count; i++) yield (start + i) % length;
+  }
+
   function snapshot(type, content, start, end) {
     if (type !== 'drum') {
       return { notes: content.notes.filter(function (note) {
@@ -71,5 +77,5 @@
     return { steps: shiftKeys(content.steps), details: shiftKeys(content.details) };
   }
 
-  window.SeqtrakPatternSteps = { noteKey, mergeNotes, snapshot: snapshot, validate: validate, replaceNotes: replaceNotes, shift: shift };
+  window.SeqtrakPatternSteps = { drumCells, noteKey, mergeNotes, snapshot: snapshot, validate: validate, replaceNotes: replaceNotes, shift: shift };
 })();

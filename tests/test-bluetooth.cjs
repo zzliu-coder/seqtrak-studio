@@ -17,7 +17,7 @@ test('Bluetooth pairing brings the existing picker forward and opens a new one a
       setImmediate(() => child.stdout.write('ready\n'));
       return child;
     });
-    const route = require('./studio-bluetooth.cjs')(() => true);
+    const route = require('../platform/bluetooth/studio-bluetooth.cjs')(() => true);
     async function openPicker() {
       let code;
       const res = { writeHead(status) { code = status; return this; }, end() {} };

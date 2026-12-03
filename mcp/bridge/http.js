@@ -5,11 +5,11 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const createWifiRoutes = require('../../tools/studio-wifi-routes.cjs');
-const createBluetoothRoute = require('../../tools/studio-bluetooth.cjs');
-const createWifiScanRoute = require('../../tools/studio-wifi-scan.cjs');
-const createFactoryPreviewRoute = require('../../tools/studio-factory-previews.cjs');
-const isStudioSource = require('../../tools/studio-source.cjs');
+const createWifiRoutes = require('../../platform/wifi/studio-wifi-routes.cjs');
+const createBluetoothRoute = require('../../platform/bluetooth/studio-bluetooth.cjs');
+const createWifiScanRoute = require('../../platform/wifi/studio-wifi-scan.cjs');
+const createFactoryPreviewRoute = require('../../platform/web/studio-factory-previews.cjs');
+const isStudioSource = require('../../platform/web/studio-source.cjs');
 
 const { PORT, NAME, errorResult, log, safeJson } = require('../runtime');
 const { TOOL_MAP, runToolLocal } = require('../tools');
@@ -235,7 +235,8 @@ async function becomeOwnerInner() {
         log(`port ${PORT} is held by another ${NAME} (pid ${info.pid}); running in proxy mode`);
       } else {
         mode = 'unavailable';
-        log(`port ${PORT} is in use by another program; bridge unavailable`);
+        log(info?.server === NAME ? 'Restart the previous SEQTRAK service before opening Studio.' :
+          `port ${PORT} is in use by another program; bridge unavailable`);
       }
     } else {
       mode = 'unavailable';

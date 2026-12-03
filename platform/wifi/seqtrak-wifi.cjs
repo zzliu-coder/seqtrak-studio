@@ -3,13 +3,13 @@ const net = require('node:net');
 const { once } = require('node:events');
 
 global.window ??= {};
-window.SeqtrakProjectImage = require('../src/device/project-image.js');
-window.SeqtrakProjectArchive = require('../src/device/project-archive.js');
-require('../src/device/content-catalog.js');
-require('../src/device/project-transfer.js');
-require('../src/device/sample-waveform.js');
-require('../src/device/wav-import.js');
-require('../src/device/sound-import.js');
+window.SeqtrakProjectImage = require('../../src/project/project-image.js');
+window.SeqtrakProjectArchive = require('../../src/project/project-archive.js');
+require('../../src/library/content-catalog.js');
+require('../../src/project/project-transfer.js');
+require('../../src/library/sample-waveform.js');
+require('../../src/library/wav-import.js');
+require('../../src/library/sound-import.js');
 
 async function openWifiSocket(host) {
   for (let attempt = 0; ; attempt++) {

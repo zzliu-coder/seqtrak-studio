@@ -14,13 +14,13 @@ test('the desktop and stdio client share one configured port, distinct from the 
 });
 
 for (const compatible of [true, false]) {
-  test(compatible ? 'another launch reuses the active owner' : 'an old owner cannot start a parallel bridge', { timeout: 5000 }, async t => {
+  test(compatible ? 'another launch reuses the active owner' : 'a revision 2 owner cannot serve the new source tree or start a parallel bridge', { timeout: 5000 }, async t => {
     const requests = [];
     const server = http.createServer((req, res) => {
       requests.push(req.url);
       const port = server.address().port;
       res.writeHead(200).end(JSON.stringify({ server: 'seqtrak-mcp', port, configuredPort: port,
-        bridgeProtocol: compatible ? contract.revision : 0 }));
+        bridgeProtocol: compatible ? contract.revision : 2 }));
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(() => server.close());

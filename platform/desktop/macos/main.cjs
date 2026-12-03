@@ -8,7 +8,7 @@ const name = 'SEQTRAK Studio';
 const origin = 'http://127.0.0.1:' + port;
 const bridgeContract = require(join(repository, 'mcp', 'bridge-contract.cjs'));
 const serviceEntry = join(repository, 'mcp', 'seqtrak-mcp.js');
-const relayEntry = join(repository, 'tools', 'studio-desktop-relay.cjs');
+const relayEntry = join(repository, 'platform', 'desktop', 'studio-desktop-relay.cjs');
 let server;
 let relay;
 let bridgeStart;
@@ -31,7 +31,7 @@ async function bridgeAvailable() {
   if (!response) return false;
   const status = response.ok && await response.json().catch(() => null);
   if (status?.server !== 'seqtrak-mcp') throw new Error('端口 ' + bridgePort + ' 已被其他程序占用。');
-  if (!bridgeContract.compatible(status, bridgePort)) throw new Error('SEQTRAK 桥接配置或版本已变化，请重新打开 Studio');
+  if (!bridgeContract.compatible(status, bridgePort)) throw new Error('请重启运行旧版 SEQTRAK 服务的应用或终端，再打开 Studio');
   return true;
 }
 

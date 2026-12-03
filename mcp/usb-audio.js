@@ -8,7 +8,7 @@ const { ToolError } = require('./runtime');
 // Both Song and one-shot capture use the same device-specific native recorder.
 // One-shot mode measures a quiet preroll, then waits for the MIDI hit before timing the tail.
 async function captureUsb(target, seconds, { beforeHit, onReady } = {}) {
-  const args = [path.join(__dirname, '../tools/seqtrak-usb-audio.swift'), target, String(seconds)];
+  const args = [path.join(__dirname, '../platform/audio/seqtrak-usb-audio.swift'), target, String(seconds)];
   if (beforeHit) args.push('--single-hit');
   let child;
   const recorded = new Promise((resolve, reject) => {

@@ -12,7 +12,7 @@ const vm = require('node:vm');
 
 const MAX_SAMPLES = 968;
 const wavContext = { window: {} };
-vm.runInNewContext(readFileSync(path.join(__dirname, '../src/device/wav-import.js'), 'utf8'), wavContext);
+vm.runInNewContext(readFileSync(path.join(__dirname, '../src/library/wav-import.js'), 'utf8'), wavContext);
 const { inspect } = wavContext.window.SeqtrakWavImport;
 
 // Use the standard ZIP reader. Write each accepted entry to an internal numbered

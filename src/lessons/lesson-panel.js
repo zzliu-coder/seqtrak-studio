@@ -101,7 +101,7 @@
       art.setAttribute('viewBox',[x,y,width,height].join(' '));
     }
     if (!shadow.firstChild) {
-      shadow.append(h('link',{ rel:'stylesheet',href:'src/styles/machine.css' }),h('style',null,
+      shadow.append(h('link',{ rel:'stylesheet',href:'src/machine/machine.css' }),h('style',null,
         '.mx{width:100%;height:100%;overflow:hidden;pointer-events:none}' +
         '.focus-ring{fill:none;stroke:var(--selection-edge);stroke-width:1.35;vector-effect:non-scaling-stroke}' +
         '.key-number{fill:#4b4f55;font:600 11px var(--pf);font-variant-numeric:tabular-nums}' +

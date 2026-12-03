@@ -1,7 +1,9 @@
 'use strict';
 
 // The desktop, web host and stdio clients must share one command queue.
-const revision = 2;
+// Revision 3 serves the feature directories and src/studio.js. A v2 owner
+// would return 404 for those files even though its MIDI tools still respond.
+const revision = 3;
 function selectPort(value = process.env.SEQTRAK_PORT || 18981) {
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 18982) {

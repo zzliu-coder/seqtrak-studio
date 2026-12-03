@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function device(port, { ignoreMute = false, projectReplies, immediateProject } = {}) {
+function device(port, { ignoreMute = false, projectReplies, immediateProject, coldStart } = {}) {
   const root = path.resolve(__dirname, '..');
   const context = vm.createContext({ console, structuredClone, performance, TextDecoder, TextEncoder,
     localStorage: { getItem: () => null, setItem() {} }, addEventListener() {},
@@ -13,7 +13,7 @@ function device(port, { ignoreMute = false, projectReplies, immediateProject } =
   context.window = context;
   const html = fs.readFileSync(path.join(root, 'seqtrak-studio.html'), 'utf8');
   function load(file) { vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context, { filename: file }); }
-  for (const [, file] of html.matchAll(/<script src="(src\/device\/[\w-]+\.js)"><\/script>/g)) {
+  for (const [, file] of html.matchAll(/<script src="(src\/[\w/-]+\.js)"><\/script>/g)) {
     if (file.endsWith('/studio.js')) break;
     load(file);
   }
@@ -85,8 +85,8 @@ function device(port, { ignoreMute = false, projectReplies, immediateProject } =
         return true;
       } };
   };
-  load('src/device/studio.js');
-  reply([1, 16, 21], [0]);
+  load('src/studio.js');
+  if (!coldStart) reply([1, 16, 21], [0]);
   reply([1, 16, 32], [0]);
   return { st: context.ST, packets, files, requests, notes, rebind, rows: () => structuredClone(rows) };
 }
@@ -335,4 +335,21 @@ test('a new MIDI connection cancels project confirmation without retrying the pr
   await assert.rejects(change, /连接已切换/);
   assert.equal(d.st.model.project, 0);
   assert.deepEqual(d.packets.filter(f => f[0] === 0xc0), [[0xc0, 7]]);
+});
+
+
+test('cold startup recovers a missing slot report without resending the handshake or switching projects', { timeout: 3000 }, async () => {
+  const d = device('SEQTRAK', { coldStart: true, projectReplies: [null, [7]] });
+  assert.equal(d.st.hasCurrentProject(), false);
+  const ready = new Promise(resolve => {
+    const off = d.st.on(e => {
+      if (e.type === 'change' && e.what === 'project') { off(); resolve(); }
+    });
+  });
+  d.st.requestAll();
+  await ready;
+  assert.equal(d.st.model.project, 7);
+  assert.equal(d.requests.filter(a => a.join() === '1,16,21').length, 2);
+  assert.equal(d.requests.filter(a => a.join() === '1,16,23').length, 1);
+  assert.deepEqual(d.packets.filter(f => f[0] === 0xc0), []);
 });
