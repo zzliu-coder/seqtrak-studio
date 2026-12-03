@@ -109,7 +109,7 @@
       else project.notes[track][p] = null;
       project.drum[track][p] = {};
       project.drumDetails[track][p] = {};
-      if (index === model.project) projectContext.confirmedPatterns.delete(track + ':' + p);
+      if (index === model.project) projectContext.coverage.delete(track + ':' + p);
     }
     return true;
   }
@@ -122,6 +122,7 @@
     for (var listener of listeners) { try { listener(e); } catch (err) { console.error('[ST] listener', err); } }
   }
   function changed(what, detail) {
+    if (what === 'playing' && !model.playing) panelState.stopPlayback();
     projectStore.save(model);
     if (['project', 'playing', 'recording', 'sampling'].includes(what)) scheduleNativeDrums();
     var d = detail || {}; d.what = what;
@@ -131,7 +132,9 @@
   /* ---------------- MIDI I/O ---------------- */
   var lastConfirmedProject = null, drumClipboard = null, synthPadNeedsRead = false;
   var projectContext = newProjectContext(null);
-  function newProjectContext(slot) { return { slot, confirmedPatterns: new Set() }; }
+  // One entry per Pattern in the current device session. true covers the whole table.
+  // For a partial drum read, an empty step counts as observed too.
+  function newProjectContext(slot) { return { slot, coverage: new Map() }; }
   function hasCurrentProject() { return projectContext.slot != null; }
   const PANEL_MODE = [1, 0x10, 0x17], PANEL_TRACK = [1, 0x10, 0x27];
   var panelState = window.createSeqtrakPanelState({
@@ -204,23 +207,33 @@
     for (var key = 0; key < 7; key++) req([0x30, 0x4D, scale * 16 + key]);
   }
   function needDuplex() { need(); if (!midi.isDuplex()) throw new Error('请选择真机 MIDI 输入端口以读取状态'); }
-  function waitForParameter(address, send, matches, timeout, message) {
+  function waitForParameter(address, send, matches, timeout, message, pollMs) {
     needDuplex();
     return new Promise(function (resolve, reject) {
+      let poll;
+      function finish() {
+        clearTimeout(timer);
+        clearTimeout(poll);
+        unsubscribe();
+      }
       var unsubscribe = ST.on(function (event) {
         if (event.type === 'change' && event.what === 'connection') {
-          clearTimeout(timer); unsubscribe(); reject(new Error('连接已切换，原操作已中止'));
+          finish(); reject(new Error('连接已切换，原操作已中止'));
         } else if (event.kind === 'param' && address.every((byte, i) => event.addr[i] === byte) &&
                    (!matches || matches(event.data))) {
-          clearTimeout(timer); unsubscribe(); resolve(event.data);
+          finish(); resolve(event.data);
         }
       });
       var timer = setTimeout(function () {
-        unsubscribe();
+        finish();
         var error = new Error(message);
         if (!matches) error.code = 'MIDI_STATE_TIMEOUT';
         reject(error);
       }, timeout);
+      if (pollMs) poll = setTimeout(function query() {
+        poll = setTimeout(query, pollMs);
+        req(address);
+      }, pollMs);
       send();
     });
   }
@@ -242,11 +255,12 @@
       throw new Error('真机仍处于素材传输模式。若传输已结束，请退出该模式后再试');
     }
   }
-  async function selectDeviceProject(project) {
-    needDuplex();
-    tx([0xB0, 0, 64]); tx([0xB0, 32, 0]); tx([0xC0, project]);
-    await sleep(800);
-    if ((await readParam([1, 0x10, 0x15]))[0] !== project) throw new Error('真机未切换到工程 ' + (project + 1));
+  function selectDeviceProject(project) {
+    // Listen before the program change. Only the status query can be repeated.
+    return waitForParameter([1, 0x10, 0x15], () => {
+      tx([0xB0, 0, 64]); tx([0xB0, 32, 0]); tx([0xC0, project]);
+    }, data => data.length === 1 && data[0] === project, 6000,
+      '未收到工程 ' + (project + 1) + ' 的切换确认', 300);
   }
   async function setDeviceMode(mode, loop) {
     var modeAddress = [1, 0x10, 0x17], loopAddress = [0x71, 0x50, 0];
@@ -405,13 +419,14 @@
   async function previewSequenceRange({ project = model.project, start, end, tracks: requested, note, tickOffset, repeat, signal, onStep }) {
     requireStoppedProject(project);
     const session = projectContext;
+    const range = { start, length: end - start };
     const singleCell = end === start + 1 && requested.length === 1;
     // Keep the original selection. A newly audible lane joins at the next loop boundary.
     while (!signal?.aborted) {
       const tracks = requested.filter(({ track }) => !sequenceMuted(track));
       for (const { track, pattern } of tracks) {
         if (session !== projectContext) throw new Error('工程或连接已切换');
-        await ensurePatternContent(track, pattern, false, signal);
+        await ensurePatternContent(track, pattern, false, signal, range);
         if (signal?.aborted) return [];
       }
       const result = await queue(() => withAudition(() => playLoaded(tracks)));
@@ -424,7 +439,7 @@
       requireStoppedProject(project);
       if (!model.transportKnown || model.busy) throw new Error('请先同步真机工程再播放选区');
       var context = projectContext, source = P();
-      if (session !== projectContext || tracks.some(({ track, pattern }) => !ST.hasPatternContent(track, pattern))) {
+      if (session !== projectContext || tracks.some(({ track, pattern }) => !ST.hasPatternContent(track, pattern, range))) {
         throw new Error('试听期间工程或 Pattern 已切换');
       }
       var { duration, events, controls } = sequenceScore(source, { start, end, tracks, note, tickOffset });
@@ -614,7 +629,12 @@
     if (s === 0xFE) return;
     var t = s & 0xF0, ch = s & 15;
     if (ch > 10) return;
-    if (t === 0x90 && d[2] > 0) { emit('note', { track: ch, note: d[1], vel: d[2], on: true }); return; }
+    if (t === 0x90 && d[2] > 0) {
+      const hintChanged = panelState.observePlayingTrack(ch);
+      emit('note', { track: ch, note: d[1], vel: d[2], on: true });
+      if (hintChanged) emit('change', { what: 'keyboardTarget', src: 'machine' });
+      return;
+    }
     if (t === 0x80 || (t === 0x90 && d[2] === 0)) { emit('note', { track: ch, note: d[1], on: false }); return; }
     if (t === 0xC0 && bankMsb[ch] === 63 && bankLsb[ch] != null && ch < 10 && !isDrumKit(ch)) {
       var currentSound = model.tracks[ch].sound;
@@ -708,10 +728,11 @@
           }
           break;
         case 0x15:
+          if (v.length !== 1 || v0 > 7) break;
           if (hasCurrentProject() && model.project !== v0) requestAll();
           if (!hasCurrentProject() || model.project !== v0) {
-            var sameSlot = lastConfirmedProject === (v0 & 7);
-            lastConfirmedProject = v0 & 7;
+            var sameSlot = lastConfirmedProject === v0;
+            lastConfirmedProject = v0;
             var firstReply = !hasCurrentProject();
             playbackClock.clearScene();
             clearPendingPatterns();
@@ -925,7 +946,7 @@
         var n = (v0 << 7) | v1, pattern = (a[2] - 0x16) / 2;
         if (n >= 1 && n <= 128) {
           var previousLength = P().len[t][pattern];
-          if (isDrum(t) && n > previousLength && !P().drumLoaded) invalidatePatternContent(t, pattern);
+          if (isDrum(t) && n !== previousLength && !P().drumLoaded) invalidatePatternContent(t, pattern);
           if (!pending[model.project].has(t + ':' + pattern)) {
             projectStore.setPatternLength(P(), t, pattern, n, P().drumLoaded && knownLengths[model.project].has(t + ':' + pattern));
           }
@@ -1195,7 +1216,7 @@
     deviceImages[proj] = img;
     var pr = model.projects[proj] || (model.projects[proj] = projectStore.emptyProject());
     var segments = [], drumLoaded = true, noteLoaded = true;
-    var liveContents = hasCurrentProject() && proj === model.project ? projectContext.confirmedPatterns : null;
+    var liveContents = hasCurrentProject() && proj === model.project ? projectContext.coverage : null;
     for (var t = 0; t < TRACKS.length; t++) {
       var type = img.patternType(t, 0);
       if (type && t < 7) updateTrackType(proj, t, type);
@@ -1209,7 +1230,7 @@
         }
         if (type === 'drum') {
           var drum = img.readDrumPattern(t, p);
-          if (drum) liveContents?.add(patternKey);
+          if (drum) liveContents?.set(patternKey, true);
           else liveContents?.delete(patternKey);
           drumLoaded = drumLoaded && !!drum;
           if (drum && !keepLocal) {
@@ -1223,7 +1244,7 @@
           continue;
         }
         var r = img.readNotePattern(t, p);
-        if (r && !keepLocal) liveContents?.add(patternKey);
+        if (r && !keepLocal) liveContents?.set(patternKey, true);
         else liveContents?.delete(patternKey);
         if (!r) { noteLoaded = false; continue; }
         var length = storedLength >= 1 && storedLength <= 128 ? storedLength : r.length;
@@ -1296,7 +1317,7 @@
     });
   }
   function invalidatePatternContent(track, pattern) {
-    projectContext.confirmedPatterns.delete(track + ':' + pattern);
+    projectContext.coverage.delete(track + ':' + pattern);
     if (isDrum(track)) P().drumLoaded = false;
     else P().synthLoaded = false;
   }
@@ -1318,12 +1339,18 @@
   function canReadPatternDirectly(track, pattern) {
     return curPat(track) === pattern && (isDrum(track) || track >= 7 && isNote(track));
   }
-  async function ensurePatternContent(track, pattern, refresh = false, signal) {
+  // A ruler selection can wrap a shorter drum lane. Match sequenceScore's phase.
+  function* drumCells(length, range) {
+    const start = range?.start ?? 0, count = Math.min(length, range?.length ?? length);
+    for (let i = 0; i < count; i++) yield (start + i) % length;
+  }
+  async function ensurePatternContent(track, pattern, refresh = false, signal, range) {
     needDuplex();
     const context = projectContext, key = track + ':' + pattern;
     if (!hasCurrentProject()) throw new Error('正在读取机器上的工程编号');
-    if (!refresh && ST.hasPatternContent(track, pattern)) return;
+    if (!refresh && ST.hasPatternContent(track, pattern, range)) return;
     if (ST.hasPendingPatternEdits(track, pattern)) throw new Error('请先处理这套 Pattern 尚未写入的修改');
+    if (range) emit('patternDemand', { track, pattern });
     if (!canReadPatternDirectly(track, pattern)) {
       await ST.readProjectSynth({});
       if (context !== projectContext || !ST.hasPatternContent(track, pattern)) throw new Error('未读到这套 Pattern');
@@ -1332,7 +1359,7 @@
     await queue(async function () {
       if (signal?.aborted) return;
       if (context !== projectContext || curPat(track) !== pattern) throw new Error('工程或 Pattern 已切换');
-      if (!refresh && ST.hasPatternContent(track, pattern)) return;
+      if (!refresh && ST.hasPatternContent(track, pattern, range)) return;
       if (refresh) invalidatePatternContent(track, pattern);
       const activeAddress = [0x30, 0x50 + track, 0x0f];
       const active = await readParam(activeAddress);
@@ -1344,24 +1371,31 @@
         if (!knownLengths[model.project].has(key)) throw new Error('未读到 Pattern 长度');
       }
       if (isDrum(track)) {
-        const steps = {}, details = {}, length = P().len[track][pattern];
+        const length = P().len[track][pattern];
+        const known = context.coverage.get(key) ?? new Set();
+        const received = new Map();
         let modified = false;
         const stop = ST.on(e => {
           if (e.type === 'change' && e.track === track && (e.what === 'drum' || e.what === 'length' ||
               e.what === 'trackType' || DRUM_FIELDS.some(f => f.key === e.what) || drumLocks.some(f => f.key === e.what))) modified = true;
         });
         try {
-          for (let step = 0; step < length; step++) {
-            const { hit, detail } = await readDrumCell(track, step);
+          for (const step of drumCells(length, range)) {
+            if (known.has(step)) continue;
+            const value = await readDrumCell(track, step);
             if (signal?.aborted) return;
             if (modified || context !== projectContext || curPat(track) !== pattern) throw new Error('读取期间 Pattern 已切换');
-            if (hit.length) steps[step] = hit[1];
-            if (Object.keys(detail).length) details[step] = detail;
+            received.set(step, value);
           }
         } finally { stop(); }
-        P().drum[track][pattern] = steps;
-        P().drumDetails[track][pattern] = details;
-        context.confirmedPatterns.add(key);
+        // Commit together. Cancelled or interrupted reads never publish a half-loaded selection.
+        const steps = P().drum[track][pattern], details = P().drumDetails[track][pattern];
+        for (const [step, { hit, detail }] of received) {
+          if (hit.length) steps[step] = hit[1]; else delete steps[step];
+          if (Object.keys(detail).length) details[step] = detail; else delete details[step];
+          known.add(step);
+        }
+        context.coverage.set(key, known.size === length ? true : known);
         changed('drum', { src: 'machine', track, pattern });
         return;
       }
@@ -1384,7 +1418,7 @@
           notes.push(note);
         }
         P().notes[track][pattern] = notes;
-        context.confirmedPatterns.add(key);
+        context.coverage.set(key, true);
       } finally { off(); }
       changed('synth', { src: 'machine', track, pattern });
     });
@@ -1418,7 +1452,7 @@
       if (!noteChanges.length && args.verifyNote) noteChanges.push({ oldNote: args.verifyNote, verify: true });
     }
     const count = drumSteps.length + noteChanges.length;
-    if (!context.confirmedPatterns.has(key)) throw new Error('请停播并先从机器读取这套 Pattern');
+    if (!ST.hasPatternContent(track, pattern, args)) throw new Error('请停播并先从机器读取这套 Pattern');
     if (ST.hasPendingPatternEdits(track, pattern, project)) throw new Error('请先处理这套 Pattern 尚未写入的旧修改');
     if (curPat(track) !== pattern || model.tracks[track].pendingPattern != null || model.pendingScene != null ||
         model.playing && (model.mode !== 0 || count !== 1)) return null;
@@ -1588,7 +1622,7 @@
     steps[step] = velocity;
   }
   async function editDrumCells(track, pattern, step, online, edit) {
-    if (online) await ensurePatternContent(track, pattern);
+    if (online) await ensurePatternContent(track, pattern, false, undefined, step == null ? undefined : { start: step, length: 1 });
     const project = P(), start = step ?? 0, length = step == null ? project.len[track][pattern] : 1;
     const before = window.SeqtrakPatternSteps.snapshot('drum', {
       steps: project.drum[track][pattern], details: project.drumDetails[track][pattern]
@@ -1669,9 +1703,13 @@
     isConnected: midi.isConnected, isDuplex: midi.isDuplex, stepWindow: stepWindow,
     panelReadback: panelState.snapshot,
     canReadPatternDirectly, ensurePatternContent: ensurePatternContent,
-    hasPatternContent: function (track, pattern) {
-      const key = track + ':' + pattern;
-      return projectContext.confirmedPatterns.has(key) && !pending[model.project].has(key);
+    hasPatternContent: function (track, pattern, range) {
+      const key = track + ':' + pattern, known = projectContext.coverage.get(key);
+      if (!known || pending[model.project].has(key)) return false;
+      if (known === true) return true;
+      if (!range) return false;
+      for (const step of drumCells(P().len[track][pattern], range)) if (!known.has(step)) return false;
+      return true;
     },
     hasPendingPatternEdits: function (track, pattern, project = model.project) {
       const key = track + ':' + pattern;
@@ -1714,8 +1752,13 @@
           }
           if (tr.octave !== null) o.octave = tr.octave;
           if (isDrum(t)) {
-            o.drumStepDetails = pr.drumDetails[t][p];
-            o.drumSteps = Object.keys(pr.drum[t][p]).map(Number).sort(function (a, b) { return a - b; }).map(function (s) {
+            const coverage = midi.isConnected() ? projectContext.coverage.get(t + ':' + p) : true;
+            o.patternComplete = coverage === true;
+            if (!coverage) return o;
+            if (!o.patternComplete) o.observedSteps = Array.from(coverage).sort((a, b) => a - b);
+            const observed = step => coverage === true || coverage.has(Number(step));
+            o.drumStepDetails = Object.fromEntries(Object.entries(pr.drumDetails[t][p]).filter(([step]) => observed(step)));
+            o.drumSteps = Object.keys(pr.drum[t][p]).filter(observed).map(Number).sort(function (a, b) { return a - b; }).map(function (s) {
               return Object.assign({ step: s, vel: pr.drum[t][p][s] }, pr.drumDetails[t][p][s]);
             });
           }
@@ -1885,6 +1928,7 @@
     setPatternLength: function (args) {
       var t = clamp(args.track, 0, 10), p = args.pattern == null ? curPat(t) : clamp(args.pattern, 0, 5), n = clamp(args.length, 1, 128);
       var online = sendProjectEdit(args);
+      if (online && isDrum(t) && !P().drumLoaded && n !== P().len[t][p]) invalidatePatternContent(t, p);
       projectStore.setPatternLength(P(), t, p, n, !online || P().drumLoaded);
       if (pending[model.project].has(t + ':' + p)) stageNotes(t, p, P().notes[t][p].slice());
       changed('length', { src: 'page', track: t });
@@ -1911,7 +1955,7 @@
           if (online) invalidatePatternContent(t, p);
         }
       }
-      await editDrumCells(t, p, null, online, after => {
+      await editDrumCells(t, p, !args.replace && steps.length === 1 ? steps[0].step : null, online, after => {
         if (args.replace) {
           const keep = new Set(steps.map(s => s.step));
           for (const step of Object.keys(after.details)) if (!keep.has(+step)) { delete after.steps[step]; delete after.details[step]; }
@@ -2103,7 +2147,7 @@
         needDuplex();
         if (!hasCurrentProject() || !model.transportKnown) throw new Error('请先与真机同步工程');
         if (model.recording || model.recordPending || model.sampling || model.busy) throw new Error('请先结束录音、采样或工程传输');
-        if (!ST.hasPatternContent(track, pattern)) await ensurePatternContent(track, pattern);
+        await ensurePatternContent(track, pattern, false, undefined, { start, length });
         if (end > pr.len[track][pattern]) throw new Error('选区超出 Pattern 长度');
         var content = drum ? { steps: pr.drum[track][pattern], details: pr.drumDetails[track][pattern] }
           : { notes: pr.notes[track][pattern] };
@@ -2118,7 +2162,7 @@
         if (draft || stage) result.draft = true;
         else result.offline = true;
         var key = track + ':' + pattern, saved = rangeDrafts[project].get(key);
-        if (stage && midi.isConnected() && (!hasCurrentProject() || !midi.isDuplex() || !projectContext.confirmedPatterns.has(key))) {
+        if (stage && midi.isConnected() && (!hasCurrentProject() || !midi.isDuplex() || projectContext.coverage.get(key) !== true)) {
           throw new Error('请先从机器读取这套 Pattern');
         }
         if (end > pr.len[track][pattern]) throw new Error('选区超出 Pattern 长度');
@@ -2606,7 +2650,7 @@
       if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再切换');
       var p = clamp(args.project, 0, 7);
       if (sendOr(args)) {
-        await selectDeviceProject(p);
+        await queue(() => selectDeviceProject(p));
       } else if (model.project !== p) {
         model.samplerSounds = [];
         model.tracks.forEach(function (tr) { tr.sound = null; });
@@ -2850,7 +2894,7 @@
           requireStoppedProject(project);
           P().drumLoaded = P().synthLoaded = false;
           P().song = null;
-          projectContext.confirmedPatterns.clear();
+          projectContext.coverage.clear();
           changed('projectRestored', { src: 'machine' });
           cacheImage(project, await io.read(0.44, 0.99, '读回核对'));
           refreshAfterTransfer = true;

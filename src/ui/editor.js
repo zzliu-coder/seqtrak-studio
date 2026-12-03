@@ -57,6 +57,7 @@
     scheduleSync();
   };
   ST.on(function (event) {
+    if (event.type === 'patternDemand') return UI.refreshVisiblePatterns();
     if (event.type === 'patternReadback' && event.project === M.project) UI.ensurePattern(event.track, event.pattern);
     if (event.type === 'synthPad') {
       if (event.readback) UI.ensurePattern(event.track, event.pattern);
@@ -86,11 +87,11 @@
   /* ---------- shared: synth editing (used by machine view, guide, sequencer) ---------- */
   UI.octave = 0;
   UI.lastNote = 60;
-  UI.ensurePattern = async function (track, pattern, signal) {
+  UI.ensurePattern = async function (track, pattern, signal, range) {
     if (!ST.isConnected()) return true;
     const project = M.project;
     try {
-      await ST.ensurePatternContent(track, pattern, false, signal);
+      await ST.ensurePatternContent(track, pattern, false, signal, range);
       return !signal?.aborted && ST.isDuplex() && M.project === project && M.tracks[track].pattern === pattern;
     } catch (error) {
       if (!signal?.aborted && ST.isDuplex() && project === M.project && M.tracks[track].pattern === pattern) UI.error(error.message);

@@ -404,6 +404,7 @@
   function paintCell(track, step, notes, lane = UI.sequenceTrackView(track), project = ST.project()) {
     var cell = cellEls[track][step], { pattern, length, loaded, following } = lane;
     var drum = ST.isDrum(track), kit = ST.isDrumKit(track);
+    if (!loaded && drum && !lane.pending && step < length) loaded = ST.hasPatternContent(track, pattern, { start: step, length: 1 });
     var velocity = loaded && drum ? project.drum[track][pattern][step] : undefined;
     var on = drum ? velocity != null : !!notes.length;
     var label = ST.TRACKS[track].name + ' 第 ' + (step + 1) + ' 格';
@@ -567,13 +568,13 @@
     refreshSelection();
     // Selection reads can be abandoned. A drum toggle is a separate edit that still needs its data.
     const read = editing ? null : (selectionRead = new AbortController());
-    const ready = await UI.ensurePattern(selected.t, selected.p, read?.signal);
+    const ready = await UI.ensurePattern(selected.t, selected.p, read?.signal, selection());
     if (selectionRead === read) selectionRead = null;
     return ready && (editing || sel === selected);
   }
   async function cellClick(t, s, e) {
     var lane = UI.sequenceTrackView(t), following = lane.following;
-    if (following && !lane.loaded) return;
+    if (following && !lane.loaded && (lane.pending || !ST.hasPatternContent(t, lane.pattern, { start: s, length: 1 }))) return;
     if (s >= lane.length) { UI.toast('超出 Pattern 长度（' + lane.length + ' 格）——点行尾的数字可以改长度'); return; }
     selectCell(t, s, e.shiftKey);
     const selected = sel, toggle = ST.isDrum(t) && !following && !e.shiftKey;
@@ -600,7 +601,7 @@
     var range = selection();
     if (!range || edit.patterns.busy()) return;
     var t = range.track, p = range.pattern, type = ST.project().types[t], project = M.project;
-    if (!await UI.ensurePattern(t, p)) return;
+    if (action !== 'paste' && !await UI.ensurePattern(t, p, undefined, range)) return;
     var source = action === 'paste' ? clipboard : {
       type: type, track: t, pattern: p, start: range.start, length: range.length, content: edit.readRange(t, p, range.start, range.length)
     };
@@ -609,6 +610,7 @@
     if (type !== source.type) { UI.toast('请选择同类型轨道粘贴'); return; }
     var start = action === 'duplicate' ? range.start + range.length : range.start;
     if (start + source.length > UI.len(t)) { UI.toast('超出当前 Pattern 的 ' + UI.len(t) + ' 格'); return; }
+    if ((action === 'paste' || action === 'duplicate') && !await UI.ensurePattern(t, p, undefined, { start, length: source.length })) return;
     var before = edit.readRange(t, p, start, source.length);
     if (action === 'remove' && !hasContent(before)) return;
     var destination = source.length === 1 ? String(start + 1) : (start + 1) + '–' + (start + source.length);
@@ -640,7 +642,7 @@
     var { track, pattern, start, length } = range;
     var end = start + length, boundary = offset < 0 ? start - 1 : end;
     if (boundary < 0 || boundary >= UI.len(track)) return;
-    if (!await UI.ensurePattern(track, pattern)) return;
+    if (!await UI.ensurePattern(track, pattern, undefined, { start: Math.min(start, boundary), length: length + 1 })) return;
     var source = edit.readRange(track, pattern, start, length);
     if (!hasContent(source)) return;
     if (hasContent(edit.readRange(track, pattern, boundary, 1))) {
@@ -881,7 +883,7 @@
     if (!cellEls.length || s >= 0 && !sequenceVisible()) return;
     function phaseFor(track) {
       var lane = rowEls[track];
-      if (s < 0 || !lane.loaded || song && (lane.pattern !== song.row?.patterns[track] || sequenceMuted(track))) return -1;
+      if (s < 0 || !lane.length || !lane.loaded && (lane.pending || !ST.hasPatternContent(track, lane.pattern, { start: s, length: 1 })) || song && (lane.pattern !== song.row?.patterns[track] || sequenceMuted(track))) return -1;
       return s % lane.length;
     }
     var roll = UI.pianoRoll.timeline(), phase = roll ? phaseFor(roll.track) : -1;

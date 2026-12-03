@@ -25,7 +25,7 @@
       cutoffLock: '滤波截止', resonanceLock: '共振', reverbLock: '混响发送', delayLock: '延迟发送',
       eqHighLock: 'EQ 高', eqLowLock: 'EQ 低' };
     function openDrumMotion({ track, pattern, start, length }, restoreFocus) {
-      if (ST.isConnected() && (!ST.hasPatternContent(track, pattern) || M.playing || M.busy)) {
+      if (ST.isConnected() && (!ST.hasPatternContent(track, pattern, { start, length }) || M.playing || M.busy)) {
         UI.toast('停播并读取工程后可编辑旋钮变化');
         return;
       }
@@ -135,7 +135,7 @@
         h('span', null, UI.PAT[p] + ' · 第 ' + (range && range.length > 1 ? (range.start + 1) + '–' + (range.start + range.length) : s + 1) + ' 格'),
         menuButton);
       detail.appendChild(heading);
-      if (range?.length > 1 || !UI.sequenceTrackView(t).loaded) return;
+      if (range?.length > 1 || !UI.sequenceTrackView(t).loaded && !ST.hasPatternContent(t, p, { start: s, length: 1 })) return;
       if (ST.isDrumKit(t)) {
         var sounds = (pr.notes[t][p] || []).filter(function (note) { return note.step === s; });
         var keys = h('div', { class: 'notes' });

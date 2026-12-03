@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function device(port, { ignoreMute = false } = {}) {
+function device(port, { ignoreMute = false, projectReplies, immediateProject } = {}) {
   const root = path.resolve(__dirname, '..');
   const context = vm.createContext({ console, structuredClone, performance, TextDecoder, TextEncoder,
     localStorage: { getItem: () => null, setItem() {} }, addEventListener() {},
@@ -44,11 +44,18 @@ function device(port, { ignoreMute = false } = {}) {
     };
     return { isConnected: () => true, isDuplex: () => true, listPorts: () => ({ inId: 'device', outId: 'device', inputs: ports, outputs: ports }),
       send(frame) {
-        if (frame[0] < 240) { packets.push(Array.from(frame)); return true; }
+        if (frame[0] < 240) {
+          packets.push(Array.from(frame));
+          if (frame[0] === 0xc0 && immediateProject) reply([1, 16, 21], [frame[1]]);
+          return true;
+        }
         const [hi, mid, lo] = frame.slice(6, 9), value = frame.slice(9, -1), addr = [hi, mid, lo];
         if (frame[2] === 48) {
           requests.push(addr);
-          if (hi === 0x71 && mid === 0x40) {
+          if (hi === 1 && lo === 0x15 && projectReplies) {
+            const data = projectReplies.shift();
+            if (data) reply(addr, data);
+          } else if (hi === 0x71 && mid === 0x40) {
             const r = rows[lo];
             reply(addr, r ? [0, r.length, ...r.patterns, r.flags, ...r.muted.map(Number), r.samplerMuteMask, ...r.drumKitMuteMasks] : []);
           } else if (hi === 0x70) {
@@ -253,7 +260,7 @@ test('replacing a short drum pattern only deletes hits in the active length', as
   assert.deepEqual(d.files, []);
 });
 
-test('drum edits check all hits first and a cold detail edit reloads the active pattern', async () => {
+test('drum edits check changed hits and a cold detail edit reloads only the requested cell', async () => {
   const d = device('SEQTRAK'), p = d.st.project();
   await d.st.setDrumSteps({ track: 0, steps: [{ step: 1, vel: 85 }, { step: 2, vel: 90 }] });
   p.drum[0][0][2] = 81;
@@ -261,8 +268,11 @@ test('drum edits check all hits first and a cold detail edit reloads the active 
   assert.equal(d.st.hasPatternContent(0, 0), false);
   p.drum[0][0] = {};
   await d.st.setDrumStepDetail({ track: 0, step: 2, field: 'microTiming', value: 7 });
-  assert.equal(p.drum[0][0][1], 85);
+  assert.equal(p.drum[0][0][1], undefined);
   assert.equal(p.drum[0][0][2], 90);
+  assert.equal(d.st.hasPatternContent(0, 0), false);
+  await d.st.ensurePatternContent(0, 0);
+  assert.equal(p.drum[0][0][1], 85);
   await d.st.ensurePatternContent(0, 0, true);
   assert.equal(p.drumDetails[0][0][2].microTiming, 7);
   assert.deepEqual(d.files, []);
@@ -285,4 +295,44 @@ test('reopening the same slot on USB never authorizes a write against Bluetooth 
   assert.deepEqual(d.files, []);
   d.rebind('SEQTRAK', 1);
   assert.deepEqual(projects, [true, false]);
+});
+
+for (const port of ['SEQTRAK', 'SEQTRAK_Test蓝牙']) {
+  test(port + ' shares coverage for one drum hit, wrapped selections and the remaining table', async () => {
+    const d = device(port), st = d.st;
+    const requests = () => d.requests.filter(a => a[0] === 0x70).map(a => a[2]);
+    const read = (start, length) => st.ensurePatternContent(0, 0, false, undefined, { start, length });
+    await assert.rejects(st.previewSequenceRange({ start: 15, end: 16, tracks: [{track: 0, pattern: 0}] }), /没有鼓点/);
+    assert.deepEqual(requests(), [15, 15, 15]);
+    assert.deepEqual(Array.from(st.getState().tracks[0].observedSteps), [15]);
+    assert.equal(st.getState().tracks[0].patternComplete, false);
+    assert.equal(st.hasPatternContent(0, 0), false);
+    assert.equal(st.hasPatternContent(0, 0, {start: 15, length: 1}), true);
+    await Promise.all([read(14, 4), read(0, 2)]);
+    assert.deepEqual(requests(), [15, 15, 15, 14, 14, 14, 0, 0, 0, 1, 1, 1]);
+    await st.ensurePatternContent(0, 0);
+    assert.equal(requests().length, 48);
+    assert.equal(st.hasPatternContent(0, 0), true);
+    d.rebind('SEQTRAK', 0);
+    assert.equal(st.hasPatternContent(0, 0, {start: 15, length: 1}), false);
+    assert.deepEqual(d.files, []);
+  });
+}
+
+test('slot activation accepts an immediate notification or waits through an empty, old and missing report', async () => {
+  for (const opts of [{ immediateProject: true, projectReplies: [] }, { projectReplies: [[], [0], null, [7]] }]) {
+    const d = device('SEQTRAK', opts);
+    await d.st.switchProject({ project: 7 });
+    assert.equal(d.st.model.project, 7);
+    assert.deepEqual(d.packets.filter(f => f[0] === 0xc0), [[0xc0, 7]]);
+  }
+});
+test('a new MIDI connection cancels project confirmation without retrying the program change', async () => {
+  const d = device('SEQTRAK', { projectReplies: [] });
+  const change = d.st.switchProject({ project: 7 });
+  await new Promise(resolve => setImmediate(resolve));
+  d.rebind('SEQTRAK_Test蓝牙', 0);
+  await assert.rejects(change, /连接已切换/);
+  assert.equal(d.st.model.project, 0);
+  assert.deepEqual(d.packets.filter(f => f[0] === 0xc0), [[0xc0, 7]]);
 });

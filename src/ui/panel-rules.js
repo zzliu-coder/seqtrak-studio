@@ -4,7 +4,6 @@
   const ST = window.ST, UI = window.UI, M = ST.model;
   const keyboardOffsets = [null, 1, 3, null, 6, 8, 10, null, 0, 2, 4, 5, 7, 9, 11, 12];
   const sounding = ST.TRACKS.map(() => new Set());
-  const firstSynth = ST.TRACKS.findIndex(track => track.type === 'synth');
 
   function selection() {
     const online = ST.isConnected();
@@ -14,9 +13,9 @@
     const synth = focus != null && focus >= 7;
     const drum = focus != null && ST.isDrum(focus);
     const pairedMode = mode === 0 || mode === 2;
-    // A drum focus report omits the keyboard target. Keep the display fallback out of device state.
-    const assumedKeyboard = online && pairedMode && drum && ST.hasCurrentProject() && readback.selection.synth == null;
-    const keysTrack = assumedKeyboard ? firstSynth : drum ? readback?.selection.synth : focus;
+    const target = online && pairedMode && drum ? readback.keyboardTarget : null;
+    const assumedKeyboard = target?.source === 'session' || target?.source === 'playback';
+    const keysTrack = drum ? target?.track : focus;
     return {
       online, readback, mode, focus, solo: online ? readback.solo : M.solo,
       companion: pairedMode ? drum ? keysTrack : synth ? readback?.selection.drum : null : null,
@@ -104,7 +103,6 @@
     const track = M.selectedTrack, length = UI.len(track);
     const position = ST.stepWindow();
     const positioned = !online || position?.track === track && position.pattern === M.tracks[track].pattern;
-    const contentKnown = positioned && (!online || ST.hasPatternContent(track, position.pattern));
     const page = song ? 0 : position?.page ?? UI.panelStepPage();
     const pages = positioned && mode === 0 && !keyboard ? Math.max(1, Math.ceil(length / 16)) : 1;
     const patterns = online ? readback.patterns : M.tracks.map(lane => lane.pattern);
@@ -124,7 +122,8 @@
       const step = page * 16 + i;
       const rangeKey = keyboard && (i === 0 || i === 7);
       const keyboardNote = keyboard && offset != null;
-      const stored = !song && mode === 0 && !keyboard && contentKnown && step < length ? stepLamp(track, step) : '';
+      const stored = !song && mode === 0 && !keyboard && positioned && step < length &&
+        (!online || ST.hasPatternContent(track, position.pattern, { start: step, length: 1 })) ? stepLamp(track, step) : '';
       const lamp = song ? sceneLamp(i, readback.scene) : stored === 'note' ? 'drum' : stored;
       return {
         step: positioned ? step : null,
@@ -135,7 +134,7 @@
       };
     });
     return {
-      mode, song, keyboard, track, page, pages, knobs, pads, assumedKeyboard, keys: soundingKeys(state), all: knobLamps(state, null, { pattern: common }),
+      mode, song, keyboard, track, page, pages, knobs, pads, assumedKeyboard, keysTrack: state.keysTrack, keys: soundingKeys(state), all: knobLamps(state, null, { pattern: common }),
       stepInput: mode === 0 && ST.isNote(track) && M.panelInputMode === 'step',
       playhead: positioned && mode === 0 && !keyboard ? { page, length } : null
     };

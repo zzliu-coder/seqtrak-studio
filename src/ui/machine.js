@@ -462,6 +462,7 @@
       return;
     }
     if (ST.isDrum(t)) {
+      if (!await UI.ensurePattern(t, pattern, undefined, { start: st, length: 1 }) || M.selectedTrack !== t) return;
       var active = !UI.hasStep(t, st);
       if (!await UI.arrangementEdit.setDrumStep(t, st, active)) return;
       if (active && !M.playing) ST.preview({ track: t });
@@ -786,7 +787,9 @@
   function paint() {
     var state = panel.snapshot(), t = state.track, pages = state.pages, stepInput = state.stepInput;
     var webStep = !state.song && !state.keyboard && localStepTrack === t;
-    document.getElementById('panelKeysPending').hidden = !state.assumedKeyboard;
+    const hint = document.getElementById('panelKeysPending');
+    hint.hidden = !state.assumedKeyboard;
+    if (state.assumedKeyboard) hint.textContent = '琴键暂按 ' + ST.TRACKS[state.keysTrack].name + ' 显示';
     playhead = state.playhead;
     page = state.page;
     if (page !== paintedPage) {
@@ -802,7 +805,7 @@
         if (knob.focused) title += ' · 当前选中的轨道';
       }
       if (knob.companion) {
-        if (state.assumedKeyboard) title += ' · 琴键暂按 SYNTH 1 显示';
+        if (state.assumedKeyboard) title += ' · ' + hint.textContent;
         else title += i < 7 ? ' · 上次确认的鼓区轨道' : ' · 上次确认的琴键轨道';
       }
       if (knob.pending != null) title += ' · 已预约 ' + UI.PAT[knob.pending];

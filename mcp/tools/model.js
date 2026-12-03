@@ -196,6 +196,7 @@ function humanTrack(t, i) {
   if (isNum(t.patternLength)) o.length = t.patternLength;
   if (t.sound !== undefined) o.sound = t.sound;
   if (isNum(t.soundPage)) o.soundPage = t.soundPage + 1;
+  if (t.observedSteps) o.observedSteps = t.observedSteps.map(step => step + 1);
   if (Array.isArray(t.drumSteps)) {
     const steps = t.drumSteps.filter(s => s && isNum(s.step));
     o.steps = steps.map(s => s.step + 1);

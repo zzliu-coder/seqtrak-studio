@@ -26,6 +26,11 @@ test('Machine lamps and hints follow the real mode, track type and operation', a
     window.panelTransportSent = [];
     window.panelFocusWrites = [];
     const output = { id: 'out', name: 'SEQTRAK', state: 'connected', send(data) {
+      if (window.drumRead && data[0] === 0xf0 && data[2] === 0x30) {
+        const address = data.slice(6, 9);
+        if (address.join() === '48,80,15') panelResponse(address, 0);
+        if (address[0] === 0x70) { drumRead.push(address); panelResponse(address); }
+      }
       if (data[0] === 0xb0 && data[1] === 10) pan = data[2];
       if (data[0] === 0xf0 && data[2] === 0x10 && data.slice(6, 9).join() === '1,16,39') panelFocusWrites.push(data[9]);
       if (data[0] === 0xf0 && data[2] === 0x30 && data.slice(6, 9).join() === '48,80,1') panelResponse([48, 80, 1], pan);
@@ -67,6 +72,14 @@ test('Machine lamps and hints follow the real mode, track type and operation', a
     panelResponse([0x30, 0x40, 0x7e], 0);
     for (const track of [7, 8]) panelResponse([0x30, 0x50 + track, 0x0c], 0x40);
   });
+  // A cold start has no authoritative keyboard selection. The first note is only a hint.
+  assert.equal(await page.evaluate(() => ST.panelReadback().keyboardTarget), null);
+  await page.evaluate(() => { panelMidi(0xfa); panelMidi(0x98, 62, 88); panelMidi(0x97, 60, 88); });
+  await page.locator('#machine #hw-key1.sounding').waitFor();
+  assert.deepEqual(await page.evaluate(() => ST.panelReadback().keyboardTarget), { track: 8, source: 'playback' });
+  assert.equal(await page.locator('#machine #hw-key0.sounding').count(), 0);
+  await page.evaluate(() => panelMidi(0xfc));
+  assert.equal(await page.evaluate(() => ST.panelReadback().keyboardTarget), null);
   const playedKeys = await page.evaluate(() => {
     panelMidi(0xfa);
     const keys = new Set();
@@ -127,8 +140,11 @@ test('Machine lamps and hints follow the real mode, track type and operation', a
   });
   const synthLamps = () => page.locator('#machine').locator('#led-7-0, #led-8-0').evaluateAll(leds =>
     leds.map(led => [led.style.fill, led.classList.contains('focused')]));
-  assert.deepEqual(await synthLamps(), [['rgb(255, 210, 26)', false], ['rgb(245, 244, 238)', false]]);
-  assert.match(await page.locator('#machine #hw-k7').getAttribute('aria-label'), /暂按 SYNTH 1 显示/);
+  // Another project had a confirmed SYNTH 2. This new slot has only a session hint.
+  assert.deepEqual(await synthLamps(), [['rgb(245, 244, 238)', false], ['rgb(255, 210, 26)', false]]);
+  assert.match(await page.locator('#machine #hw-k8').getAttribute('aria-label'), /暂按 SYNTH 2 显示/);
+  assert.deepEqual(await page.evaluate(() => ST.panelReadback().keyboardTarget), { track: 8, source: 'session' });
+  assert.equal(await page.evaluate(() => localStorage.getItem('seqtrak-panel-observed:7:synth')), null);
   assert.equal(await page.locator('#panelKeysPending').isVisible(), true);
   for (const synth of [7, 8]) {
     await page.evaluate(track => panelResponse([1, 0x10, 0x27], track), synth);
@@ -504,6 +520,7 @@ test('Machine lamps and hints follow the real mode, track type and operation', a
   assert.equal(await key.locator('title').textContent(), '琴键 2 · KICK 鼓声');
   assert.deepEqual(await page.evaluate(() => panelNotesSent.at(-1)), [0x90, 67, 100]);
   await page.evaluate(() => {
+    window.drumRead = [];
     ST.editPatternRange = async ({ target, track, pattern, content }) => {
       if (target !== 'device') throw new Error('机器视图应直接编辑真机');
       ST.project().drum[track][pattern] = content.steps;
@@ -512,6 +529,7 @@ test('Machine lamps and hints follow the real mode, track type and operation', a
   });
   await machine.locator('#hw-pad1').click();
   assert.equal(await cap.textContent(), 'KICK · Pattern A · 第 2 格 已点亮');
+  assert.deepEqual(await page.evaluate(() => drumRead), [[112, 64, 1], [112, 80, 1], [112, 96, 1]]);
   await machine.locator('#hw-pad1').click();
   assert.equal(await cap.textContent(), 'KICK · Pattern A · 第 2 格 已熄灭');
 
