@@ -5,11 +5,13 @@ import CoreWLAN
 struct Network: Encodable {
     let name: String
     let current: Bool
+    let rssi: Int
 }
 
 struct ScanResult: Encodable {
     let state: String
     let networks: [Network]
+    let currentNetwork: String?
 }
 
 final class WifiScanner: NSObject, NSApplicationDelegate, CLLocationManagerDelegate {
@@ -58,8 +60,7 @@ final class WifiScanner: NSObject, NSApplicationDelegate, CLLocationManagerDeleg
             let connected = adapter.ssid()
             var strongest: [String: Int] = [:]
             for network in visible where network.wlanChannel?.channelBand == .band2GHz {
-                guard let name = network.ssid, (1...32).contains(name.utf8.count),
-                      name.utf8.allSatisfy({ (0x20...0x7e).contains($0) }) else { continue }
+                guard let name = network.ssid, !name.isEmpty else { continue }
                 strongest[name] = max(strongest[name] ?? Int.min, network.rssiValue)
             }
             let ordered = strongest.keys.sorted { first, second in
@@ -67,18 +68,18 @@ final class WifiScanner: NSObject, NSApplicationDelegate, CLLocationManagerDeleg
                 if strongest[first] != strongest[second] { return strongest[first]! > strongest[second]! }
                 return first < second
             }
-            let networks = ordered.map { Network(name: $0, current: $0 == connected) }
+            let networks = ordered.map { Network(name: $0, current: $0 == connected, rssi: strongest[$0]!) }
             let state = visible.isEmpty || visible.contains(where: { $0.ssid != nil }) ? "ok" : "denied"
-            DispatchQueue.main.async { self.finish(state, networks) }
+            DispatchQueue.main.async { self.finish(state, networks, current: connected) }
         } catch {
             DispatchQueue.main.async { self.finish("unavailable") }
         }
     }
 
-    func finish(_ state: String, _ networks: [Network] = []) {
+    func finish(_ state: String, _ networks: [Network] = [], current: String? = nil) {
         if finished { return }
         finished = true
-        let result = ScanResult(state: state, networks: networks)
+        let result = ScanResult(state: state, networks: networks, currentNetwork: current)
         do {
             try JSONEncoder().encode(result).write(to: output, options: .atomic)
             NSApp.terminate(nil)

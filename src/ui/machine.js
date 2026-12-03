@@ -786,6 +786,7 @@
   function paint() {
     var state = panel.snapshot(), t = state.track, pages = state.pages, stepInput = state.stepInput;
     var webStep = !state.song && !state.keyboard && localStepTrack === t;
+    document.getElementById('panelKeysPending').hidden = !state.assumedKeyboard;
     playhead = state.playhead;
     page = state.page;
     if (page !== paintedPage) {
@@ -800,8 +801,10 @@
         title += ' · Pattern ' + (knob.pattern == null ? '待读取' : UI.PAT[knob.pattern]);
         if (knob.focused) title += ' · 当前选中的轨道';
       }
-      if (knob.companion) title += i < 7 ? ' · 上次确认的鼓区轨道' : ' · 上次确认的琴键轨道';
-      if (knob.unknown) title += ' · 琴键对应轨道待确认。可短按真机上亮着的旋钮确认';
+      if (knob.companion) {
+        if (state.assumedKeyboard) title += ' · 琴键暂按 SYNTH 1 显示';
+        else title += i < 7 ? ' · 上次确认的鼓区轨道' : ' · 上次确认的琴键轨道';
+      }
       if (knob.pending != null) title += ' · 已预约 ' + UI.PAT[knob.pending];
       k.setAttribute('aria-label', title);
       k.querySelector('title').textContent = title;

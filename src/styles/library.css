@@ -12,7 +12,7 @@
 .library .library-sources .btn{min-height:30px;font-size:11px}
 .library .library-icon{width:32px;flex:0 0 32px;padding-inline:0;font-size:15px}
 .library .library-play{font-size:11px}
-.library .library-play[aria-disabled=true]{opacity:.45}
+.library .library-play:disabled{opacity:.45}
 .library .btn[aria-pressed=true]{background:var(--warm);color:var(--warm-ink);border-color:var(--rule)}
 .library-nav{max-block-size:calc(var(--library-scroll) + 126px);overflow:auto;padding:9px 8px;border-right:1px solid var(--rule);background:var(--panel)}
 .library-family+.library-family{margin-top:3px}

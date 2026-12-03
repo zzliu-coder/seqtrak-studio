@@ -4,6 +4,7 @@
   const ST = window.ST, UI = window.UI, M = ST.model;
   const keyboardOffsets = [null, 1, 3, null, 6, 8, 10, null, 0, 2, 4, 5, 7, 9, 11, 12];
   const sounding = ST.TRACKS.map(() => new Set());
+  const firstSynth = ST.TRACKS.findIndex(track => track.type === 'synth');
 
   function selection() {
     const online = ST.isConnected();
@@ -12,12 +13,14 @@
     const focus = online ? readback.track : M.selectedTrack;
     const synth = focus != null && focus >= 7;
     const drum = focus != null && ST.isDrum(focus);
-    const keysTrack = drum ? readback?.selection.synth : focus;
     const pairedMode = mode === 0 || mode === 2;
+    // A drum focus report omits the keyboard target. Keep the display fallback out of device state.
+    const assumedKeyboard = online && pairedMode && drum && ST.hasCurrentProject() && readback.selection.synth == null;
+    const keysTrack = assumedKeyboard ? firstSynth : drum ? readback?.selection.synth : focus;
     return {
       online, readback, mode, focus, solo: online ? readback.solo : M.solo,
       companion: pairedMode ? drum ? keysTrack : synth ? readback?.selection.drum : null : null,
-      companionUnknown: pairedMode && drum && online && keysTrack == null,
+      assumedKeyboard,
       keyboard: mode === 0 && M.panelInputMode === 'keyboard',
       keysTrack
     };
@@ -84,7 +87,7 @@
   }
 
   ST.on(event => {
-    if (event.type === 'ports' || event.type === 'change' &&
+    if (event.what === 'connection' || event.type === 'change' &&
         (event.what === 'project' || event.what === 'playing' && !M.playing)) {
       for (const notes of sounding) notes.clear();
     }
@@ -96,7 +99,7 @@
 
   function snapshot() {
     const state = selection();
-    const { online, readback, mode, focus, keyboard, companion, companionUnknown } = state;
+    const { online, readback, mode, focus, keyboard, companion, assumedKeyboard } = state;
     const song = online && mode === 2;
     const track = M.selectedTrack, length = UI.len(track);
     const position = ST.stepWindow();
@@ -107,11 +110,10 @@
     const patterns = online ? readback.patterns : M.tracks.map(lane => lane.pattern);
     const knobs = M.tracks.map((lane, i) => {
       const pattern = patterns[i];
-      const unknown = companionUnknown && i >= 7;
       const muted = online ? readback.mutes[i] : lane.muted;
       const pending = lane.pendingPattern;
       return {
-        pattern, unknown, focused: i === focus, companion: i === companion, pending,
+        pattern, focused: i === focus, companion: i === companion, pending,
         muted: !!muted || state.solo >= 0 && state.solo !== i,
         lamps: knobLamps(state, i, { pattern, pending, muted })
       };
@@ -133,7 +135,7 @@
       };
     });
     return {
-      mode, song, keyboard, track, page, pages, knobs, pads, keys: soundingKeys(state), all: knobLamps(state, null, { pattern: common }),
+      mode, song, keyboard, track, page, pages, knobs, pads, assumedKeyboard, keys: soundingKeys(state), all: knobLamps(state, null, { pattern: common }),
       stepInput: mode === 0 && ST.isNote(track) && M.panelInputMode === 'step',
       playhead: positioned && mode === 0 && !keyboard ? { page, length } : null
     };

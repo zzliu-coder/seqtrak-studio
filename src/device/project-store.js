@@ -1,4 +1,4 @@
-/* Browser project cache and migration. Device reads and writes stay in studio.js. */
+/* Browser project cache and migration. Device transfer is managed by project-io.js. */
 (function () {
   'use strict';
   window.createSeqtrakProjectStore = function (TRACKS) {

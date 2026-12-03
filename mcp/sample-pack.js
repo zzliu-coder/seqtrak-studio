@@ -168,7 +168,7 @@ function createSamplePacks({ storage, upload, assign, operation, log, root = pat
     job.status = 'running';
     delete job.error;
     delete job.stop_requested;
-    void (async () => {
+    const finished = (async () => {
       try {
         await save(job);
         // Reconcile in-flight uploads before counting remaining sample slots.
@@ -216,7 +216,7 @@ function createSamplePacks({ storage, upload, assign, operation, log, root = pat
       job.error = 'Could not save the sample pack report: ' + error.message;
       log?.(job.error);
     }).finally(() => running.delete(job.job_id));
-    running.set(job.job_id, job);
+    running.set(job.job_id, { job, finished });
   }
 
   return {
@@ -251,9 +251,14 @@ function createSamplePacks({ storage, upload, assign, operation, log, root = pat
     },
     async status({ id, resume, stop, skipFile, offset, limit }) {
       const active = running.get(id);
+      if (active?.job.status === 'running') {
+        if (stop) active.job.stop_requested = true;
+        return { ok: true, ...summary(active.job, offset, limit) };
+      }
       if (active) {
-        if (stop && active.status === 'running') active.stop_requested = true;
-        return { ok: true, ...summary(active, offset, limit) };
+        // A paused job is resumable once its last receipt has reached disk.
+        await active.finished;
+        if (!resume) return { ok: true, ...summary(active.job, offset, limit) };
       }
       const file = path.join(root, id, 'report.json');
       const job = JSON.parse(await fs.readFile(file, 'utf8').catch(error => {

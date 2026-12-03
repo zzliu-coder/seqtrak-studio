@@ -21,6 +21,7 @@
     if (reading || (!fullRead && !follow) || !ST.isDuplex() || !ST.hasCurrentProject() || !M.transportKnown ||
         M.busy || M.playing || M.synthPadHeld || M.recording || M.recordPending || M.sampling ||
         (ST.pendingWrites() && !ST.hasRecoveredDrafts())) return;
+    if (fullRead && ST.connection.capabilities().wifiSetup && window.SeqtrakWifi?.discover && !ST.connection.wifi?.reachable) return;
     syncTimer = setTimeout(async function () {
       const target = !fullRead && nextVisiblePattern();
       if (!fullRead && !target) return;
@@ -49,6 +50,7 @@
     scheduleSync();
   };
   window.addEventListener('ui-tab', UI.refreshVisiblePatterns);
+  window.addEventListener('studio-wifi-state', () => scheduleSync());
   UI.syncProject = function () {
     if (!fullRead) { reading?.abort(); reading = null; }
     fullRead = 'requested';

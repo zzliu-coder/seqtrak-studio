@@ -115,9 +115,15 @@ h2{font-size:12px;letter-spacing:.22em;text-transform:uppercase;margin:0 0 14px;
 .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 
 #btnConnect{flex:none;white-space:nowrap}
-#openWireless{display:inline-flex;align-items:center;gap:9px;min-width:0;min-height:32px;padding:5px 11px;letter-spacing:0;color:var(--ink);background:var(--panel)}
-#openWireless:hover{background:var(--panel2)}
-#openWireless .disclosure-chevron{margin-inline:2px}
+.connection-switch{display:inline-flex;align-items:stretch;min-width:0;background:var(--panel);border:1px solid var(--rule);border-radius:4px}
+.connection-switch button{display:inline-flex;align-items:center;justify-content:center;min-width:0;min-height:30px;border:0;background:transparent;color:var(--ink);font-size:12px;font-weight:650}
+#connectDevice{gap:8px;padding:4px 8px 4px 11px;border-radius:3px 0 0 3px}
+#openWireless{padding:0 8px;border-inline-start:1px solid var(--rule2);border-radius:0 3px 3px 0}
+.connection-switch button:hover{background:var(--panel2)}
+.connection-switch button:focus-visible,.wifi-networks label:has(input:focus-visible){outline:2px solid var(--selection-edge);outline-offset:-2px}
+#connectDevice[aria-busy="true"] .led{animation:link-pulse 1s ease-in-out infinite alternate}
+@keyframes link-pulse{to{opacity:.45}}
+@media(prefers-reduced-motion:reduce){#connectDevice[aria-busy="true"] .led{animation:none}}
 .project-restore.wireless-connection{inline-size:min(410px,calc(100% - 32px));padding-bottom:12px}
 .wireless-connection header,.wireless-row{display:flex;align-items:center;justify-content:space-between;gap:16px}
 .wireless-connection header{margin-bottom:8px}
@@ -127,6 +133,7 @@ h2{font-size:12px;letter-spacing:.22em;text-transform:uppercase;margin:0 0 14px;
 .wireless-row strong{font-size:13px}
 .wireless-row p:not(:empty){margin-top:4px;color:var(--ink2);font-size:12px}
 .wireless-row button{flex:none}
+.wireless-wifi-actions{display:flex;gap:6px;flex:none}
 .connection-midi .wireless-row{padding-bottom:6px}
 .connection-ports{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:0 0 13px}
 .connection-ports label{min-width:0;font-size:11px;color:var(--ink2)}
@@ -134,7 +141,25 @@ h2{font-size:12px;letter-spacing:.22em;text-transform:uppercase;margin:0 0 14px;
 .wifi-status{margin:10px 0 0;color:var(--ink2);font-size:12px}
 .wifi-status:empty{display:none}
 .wifi-rescan{margin-inline-end:auto}
-.wifi-setup-fields label[hidden],.wifi-rescan[hidden]{display:none}
+.wifi-setup-fields [hidden],.wifi-networks[hidden],.wifi-rescan[hidden]{display:none}
+.wifi-networks{margin:12px 0 0;padding:0;min-inline-size:0;border:0}
+.wifi-networks legend{padding:0;margin-bottom:4px;font-size:12px;color:var(--ink2)}
+#wifiNearbyNetwork{overflow-y:auto;max-height:12em;border:1px solid var(--rule);border-radius:4px}
+.wifi-networks label{display:grid;grid-template-columns:14px minmax(0,1fr) auto 16px;align-items:center;gap:8px;min-height:32px;padding:4px 9px;cursor:pointer}
+.wifi-networks label+label{border-top:1px solid var(--rule2)}
+.wifi-networks label:has(:checked){background:var(--warm);color:var(--warm-ink)}
+.wifi-networks label:hover:not(:has(:checked)){background:var(--panel2)}
+.wifi-networks input{appearance:none;margin:0;width:14px;height:14px}
+.wifi-networks input:checked::after{content:"";display:block;width:8px;height:4px;margin:3px 1px;border:solid currentColor;border-width:0 0 1.5px 1.5px;transform:rotate(-45deg)}
+.wifi-networks label>span:nth-child(2){font-size:13px;overflow-wrap:anywhere}
+.wifi-networks small{font-size:10px;color:var(--ink2)}
+.wifi-bars{grid-column:4;display:flex;align-items:flex-end;gap:2px;height:11px;color:var(--ink2)}
+.wifi-bars i{width:3px;height:4px;background:currentColor;opacity:.22;border-radius:1px}
+.wifi-bars i:nth-child(2){height:7px}.wifi-bars i:nth-child(3){height:10px}.wifi-bars i.lit{opacity:1}
+#wifiChangeKey{justify-self:start;padding:2px 0;color:var(--ink2);background:transparent;border:0;font-size:12px}
+#wifiChangeKey:hover{text-decoration:underline}
+.wifi-setup-fields:not(:has(> :not([hidden]))){display:none}
+
 @media (min-width:681px) and (max-width:1120px){
   .top{gap:19px}
   .top .transport{gap:17px}

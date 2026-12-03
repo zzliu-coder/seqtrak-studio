@@ -4,6 +4,8 @@
 .guide-head h2{font-size:16px;margin:0;font-weight:700;letter-spacing:.09em}
 .guide-shell{display:grid;grid-template-columns:112px minmax(290px,.88fr) minmax(0,1.25fr);background:var(--panel);border:1px solid var(--rule);border-radius:8px;box-shadow:inset 0 1px var(--key-highlight);overflow:hidden}
 .machine-view-controls{display:flex;justify-content:flex-end;width:calc(100% * 1603 / 1661);max-width:1398px;margin:6px auto 0}
+.panel-keys-pending{align-self:center;margin-inline-end:10px;font-size:12px;color:var(--ink2)}
+.machine-view-controls:has([data-panel-mode="lesson"][aria-pressed="true"]) .panel-keys-pending{display:none}
 .machine-view-controls button{min-height:28px;font-size:11px}
 .machine-wrap.teaching{position:relative}
 .machine-wrap.teaching #machine{visibility:hidden}

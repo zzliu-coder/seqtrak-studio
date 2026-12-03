@@ -59,7 +59,11 @@
   var DRUM_TRACK_TYPES = [null, 'drum', 'synth', 'drumkit'];
 
   function noteName(n) { return NOTE_NAMES[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 2); }
-  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function sleep(ms) {
+    var session = midi.session;
+    await new Promise(resolve => setTimeout(resolve, ms));
+    if (midi.session !== session) throw new Error('连接已切换，原操作已中止');
+  }
   function clamp(v, a, b) { v = Math.round(+v); if (isNaN(v)) v = a; return Math.max(a, Math.min(b, v)); }
   function w14(v) { return [(v >> 7) & 127, v & 127]; }
   function trackType(t) { return P().types[t]; }
@@ -85,22 +89,7 @@
   var knownLengths = Array.from({ length: 8 }, function () { return new Set(); });
 
   projectStore.load(model);
-  var pending = projectStore.pending, heldSlots = new Set(), flushTimer;
-  var rangeDrafts = projectStore.rangeDrafts, deviceImages = [], nativeTimer, nativeRunning = false;
-  var nativeSent = new Map();
-  // Piano-roll drafts share disk storage with the other held drafts.
-  var pianoDrafts = pending.map(function () { return new Set(); });
-  // Reloaded and disconnected drafts need an explicit choice before reaching a device.
-  function holdPendingSlots() {
-    pending.forEach(function (drafts, slot) { if (drafts.size) heldSlots.add(slot); });
-    rangeDrafts.forEach(function (drafts, slot) {
-      if (drafts.size) heldSlots.add(slot);
-      drafts.forEach(function (draft, key) {
-        if (draft.native) drafts.set(key, { ...draft, native: false });
-      });
-    });
-  }
-  holdPendingSlots();
+  var pending = projectStore.pending, rangeDrafts = projectStore.rangeDrafts, deviceImages = [];
   function P() { return model.projects[model.project] || (model.projects[model.project] = projectStore.emptyProject()); }
   function curPat(t) { return model.tracks[t].pattern; }
   function keyMute(track, key) {
@@ -116,11 +105,11 @@
     project.kitMutes[track] = [];
     project.synthLoaded = project.drumLoaded = false;
     for (var p = 0; p < 6; p++) {
-      if (pending[index].has(track + ':' + p)) heldSlots.add(index);
+      if (pending[index].has(track + ':' + p)) draftWriter.hold(index);
       else project.notes[track][p] = null;
       project.drum[track][p] = {};
       project.drumDetails[track][p] = {};
-      if (index === model.project) panelReadback.contents.delete(track + ':' + p);
+      if (index === model.project) projectContext.confirmedPatterns.delete(track + ':' + p);
     }
     return true;
   }
@@ -130,7 +119,7 @@
   function emit(type, detail) {
     var e = { type: type };
     if (detail) for (var k in detail) e[k] = detail[k];
-    for (var i = 0; i < listeners.length; i++) { try { listeners[i](e); } catch (err) { console.error('[ST] listener', err); } }
+    for (var listener of listeners) { try { listener(e); } catch (err) { console.error('[ST] listener', err); } }
   }
   function changed(what, detail) {
     projectStore.save(model);
@@ -140,73 +129,52 @@
   }
 
   /* ---------------- MIDI I/O ---------------- */
-  var projectKnown = false, lastConfirmedProject = null, drumClipboard = null, synthPadNeedsRead = false;
+  var lastConfirmedProject = null, drumClipboard = null, synthPadNeedsRead = false;
+  var projectContext = newProjectContext(null);
+  function newProjectContext(slot) { return { slot, confirmedPatterns: new Set() }; }
+  function hasCurrentProject() { return projectContext.slot != null; }
   const PANEL_MODE = [1, 0x10, 0x17], PANEL_TRACK = [1, 0x10, 0x27];
-  const panelGroup = track => track < 7 ? 'drum' : 'synth';
-  let panelPorts = '';
-  function panelSelectionKey(project) { return 'seqtrak-panel-selection:' + panelPorts + ':' + project; }
-  function newPanelReadback(project) {
-    const selection = { drum: null, synth: null };
-    if (panelPorts && project != null) {
-      try {
-        const stored = JSON.parse(localStorage.getItem(panelSelectionKey(project)));
-        for (const group of Object.keys(selection)) {
-          const legacy = stored == null ? localStorage.getItem('seqtrak-panel-' + group + ':' + panelPorts) : null;
-          const track = legacy?.startsWith(project + ':') ? Number(legacy.split(':')[1]) : stored?.[group];
-          if (Number.isInteger(track) && track >= 0 && track < TRACKS.length && panelGroup(track) === group) selection[group] = track;
-        }
-      } catch (_) { /* The panel can still learn the current selection from MIDI. */ }
-    }
-    return { selection, patterns: [], mutes: [], octaves: [], contents: new Set() };
-  }
-  let panelReadback = newPanelReadback();
-  function confirmPanelTrack(track) {
-    const { selection } = panelReadback, group = panelGroup(track);
-    if (selection[group] === track) return;
-    selection[group] = track;
-    if (!panelPorts || !projectKnown) return;
-    try { localStorage.setItem(panelSelectionKey(model.project), JSON.stringify(selection)); }
-    catch (_) { /* The current connection still has the last confirmed selections. */ }
-  }
-  function trackPageAddress(track = panelReadback.track ?? model.selectedTrack) {
-    return [1, 0x10 + track, 0x36];
-  }
+  var panelState = window.createSeqtrakPanelState({
+    model, trackCount: TRACKS.length, isDuplex: function () { return midi.isDuplex(); },
+    hasProject: hasCurrentProject, getProject: P
+  });
+  var trackPageAddress = panelState.trackPageAddress;
   var clockPatterns = new Map();
   function clearPendingPatterns() {
     clockPatterns.clear();
     model.tracks.forEach(function (track) { track.pendingPattern = null; });
   }
-  function stepWindow() {
-    const { mode, track, page, patterns } = panelReadback;
-    if (!midi.isDuplex() || !projectKnown || mode !== 0 || model.panelInputMode === 'keyboard' || model.sampling) return null;
-    const pattern = patterns[track];
-    if (page == null || !knownLengths[model.project].has(track + ':' + pattern)) return null;
-    const length = P().len[track][pattern];
-    return page * 16 < length ? { track, pattern, page, length } : null;
-  }
+  function stepWindow() { return panelState.stepWindow(knownLengths[model.project]); }
+  var playbackClock = window.createSeqtrakPlaybackClock({
+    model, isDuplex: function () { return midi.isDuplex(); }, getProject: P,
+    confirmedScene: function () { return panelState.current.scene; },
+    requestScene: function () { req([0x71, 0x10, 4]); },
+    clearPendingPatterns, onStep: advancePatternReservations,
+    transportChanged: function (src) { changed('playing', { src: src }); }
+  });
   var midi = window.createSeqtrakMidi(onMsg, function (ports, name, outputChanged, inputChanged) {
     model.midiConnected = !!ports.outId;
     model.midiInput = !!ports.inId;
     model.deviceName = name;
     if (outputChanged || inputChanged) {
-      panelPorts = ports.inId && ports.outId ? JSON.stringify([ports.inId, ports.outId]) : '';
       holdPendingSlots();
       transfer.cancelPending(ports.inId && ports.outId ? 'MIDI 端口已更换，传输中断' : 'MIDI 已断开，传输中断');
-      panelReadback = newPanelReadback();
+      panelState.bind(ports);
+      bankMsb.length = bankLsb.length = 0;
       model.mode = 0; model.osVersion = null; model.batteryPercent = null; model.panelInputMode = null; model.patternCount = null;
       clearPendingPatterns();
       model.masterFxConfirmed = false; model.masterFxPage = null; sendFxPages = [null, null];
-      model.tracks.forEach(function (track) { track.fxPage = track.soundPage = null; delete track.cc[5]; });
-      model.playing = model.recording = model.sampling = model.recordPending = model.transportKnown = false;
+      model.tracks.forEach(function (track) { track.fxPage = track.soundPage = null; track.cc = {}; });
+      model.recording = model.sampling = model.recordPending = false;
       model.stepPage = 0;
-      resetPlaybackClock(0);
+      playbackClock.disconnect();
       model.deviceSettings = {};
       model.midiOutputValues = {};
       model.samplerSounds = [];
       samplerTrim.reset();
       samplerTone.reset();
       model.tracks.forEach(function (tr) { tr.sound = null; });
-      projectKnown = false;
+      projectContext = newProjectContext(null);
       drumClipboard = null;
       effects.reset();
       model.synthPadHeld = synthPadNeedsRead = false;
@@ -219,11 +187,14 @@
       });
       deviceImages.length = 0;
       knownLengths.forEach(function (patterns) { patterns.clear(); });
-      watchSongScene();
+      playbackClock.watchSongScene();
     }
     emit('ports', ports);
-    changed('connection');
-    if (ports.inId && ports.outId && (outputChanged || inputChanged)) setTimeout(handshake, 120);
+    if (outputChanged || inputChanged) {
+      changed('connection');
+      var session = midi.session;
+      if (midi.isDuplex()) setTimeout(function () { if (midi.session === session) handshake(); }, 120);
+    }
   });
   function need() { if (!midi.isConnected()) throw new Error('请打开顶部的「连接设备」，选择 SEQTRAK 的 MIDI 端口'); }
   function tx(d, quiet) { if (!midi.send(d)) return false; if (!quiet) emit('tx', { data: d }); return true; }
@@ -233,39 +204,35 @@
     for (var key = 0; key < 7; key++) req([0x30, 0x4D, scale * 16 + key]);
   }
   function needDuplex() { need(); if (!midi.isDuplex()) throw new Error('请选择真机 MIDI 输入端口以读取状态'); }
-  function readParam(address) {
-    needDuplex();
-    return new Promise(function (resolve, reject) {
-      var unsubscribe = ST.on(function (e) {
-        if (e.type !== 'rx' || e.kind !== 'param' || !address.every(function (byte, i) { return e.addr[i] === byte; })) return;
-        clearTimeout(timer); unsubscribe(); resolve(e.data);
-      });
-      var timer = setTimeout(function () {
-        unsubscribe();
-        var error = new Error('未收到真机状态');
-        error.code = 'MIDI_STATE_TIMEOUT';
-        reject(error);
-      }, 1200);
-      req(address);
-    });
-  }
-  function panelCommand(send, address, matches) {
+  function waitForParameter(address, send, matches, timeout, message) {
     needDuplex();
     return new Promise(function (resolve, reject) {
       var unsubscribe = ST.on(function (event) {
-        if (event.kind !== 'param' || !address.every(function (byte, i) { return event.addr[i] === byte; }) ||
-            !matches(event.data)) return;
-        clearTimeout(timer); unsubscribe(); resolve(event.data);
+        if (event.type === 'change' && event.what === 'connection') {
+          clearTimeout(timer); unsubscribe(); reject(new Error('连接已切换，原操作已中止'));
+        } else if (event.kind === 'param' && address.every((byte, i) => event.addr[i] === byte) &&
+                   (!matches || matches(event.data))) {
+          clearTimeout(timer); unsubscribe(); resolve(event.data);
+        }
       });
       var timer = setTimeout(function () {
-        unsubscribe(); reject(new Error('未收到真机的操作确认'));
-      }, 2800);
+        unsubscribe();
+        var error = new Error(message);
+        if (!matches) error.code = 'MIDI_STATE_TIMEOUT';
+        reject(error);
+      }, timeout);
       send();
     });
   }
+  function readParam(address) {
+    return waitForParameter(address, () => req(address), null, 1200, '未收到真机状态');
+  }
+  function panelCommand(send, address, matches) {
+    return waitForParameter(address, send, matches, 2800, '未收到真机的操作确认');
+  }
   function requireStoppedProject(project) {
     needDuplex();
-    if (!projectKnown || model.project !== project) throw new Error('工程已切换，请重新操作');
+    if (!hasCurrentProject() || model.project !== project) throw new Error('工程已切换，请重新操作');
     if (model.playing || model.recording || model.recordPending || model.sampling) throw new Error('先停播并结束录音或采样');
     if (pending[project].size || rangeDrafts[project].size) throw new Error('先处理当前工程中待写入的音序草稿');
   }
@@ -300,7 +267,22 @@
     return { playing: true };
   }
   function cc(ch, c, v) { return tx([0xB0 | ch, c & 127, v & 127]); }
-  var mixer = window.createSeqtrakMixer(model, param, changed);
+  var mixer = window.createSeqtrakMixer(model, {
+    writeProject: param,
+    writeTrack: setTrackParameter,
+    selectControl: function () { emit('change', { what: 'mixerControl' }); },
+    changeValue: function () { changed('mixerValue', { src: 'page' }); }
+  });
+  function setTrackParameter(args) {
+    if (auditionInProgress) throw new Error('请等试听完成再改参数');
+    var online = sendProjectEdit(args);
+    var t = clamp(args.track, 0, 10), c = clamp(args.cc, 1, 127), v = clamp(args.value, 0, 127);
+    if (c === 32) throw new Error('CC32 不能单独发送');
+    model.tracks[t].cc[c] = v;
+    changed('cc', { src: 'page', track: t, cc: c });
+    if (online) cc(t, c, v);
+    return { track: t, cc: c, value: v };
+  }
   function trackParameterAddress(track, control) {
     var mix = mixer.controls.find(function (item) { return item.cc === control; });
     if (mix) return [mix.track[0], mix.track[1] + track, mix.track[2]];
@@ -422,13 +404,13 @@
   }
   async function previewSequenceRange({ project = model.project, start, end, tracks: requested, note, tickOffset, repeat, signal, onStep }) {
     requireStoppedProject(project);
-    const session = panelReadback;
+    const session = projectContext;
     const singleCell = end === start + 1 && requested.length === 1;
     // Keep the original selection. A newly audible lane joins at the next loop boundary.
     while (!signal?.aborted) {
       const tracks = requested.filter(({ track }) => !sequenceMuted(track));
       for (const { track, pattern } of tracks) {
-        if (session !== panelReadback) throw new Error('工程或连接已切换');
+        if (session !== projectContext) throw new Error('工程或连接已切换');
         await ensurePatternContent(track, pattern, false, signal);
         if (signal?.aborted) return [];
       }
@@ -441,8 +423,8 @@
       if (signal?.aborted) return [];
       requireStoppedProject(project);
       if (!model.transportKnown || model.busy) throw new Error('请先同步真机工程再播放选区');
-      var panel = panelReadback, source = P();
-      if (session !== panelReadback || tracks.some(({ track, pattern }) => !ST.hasPatternContent(track, pattern))) {
+      var context = projectContext, source = P();
+      if (session !== projectContext || tracks.some(({ track, pattern }) => !ST.hasPatternContent(track, pattern))) {
         throw new Error('试听期间工程或 Pattern 已切换');
       }
       var { duration, events, controls } = sequenceScore(source, { start, end, tracks, note, tickOffset });
@@ -459,14 +441,14 @@
         states.set(track, new Map(values));
       }));
       requireStoppedProject(project);
-      if (panel !== panelReadback) throw new Error('真机连接已切换');
+      if (context !== projectContext) throw new Error('真机连接已切换');
       var active = new Map();
       function release(key, voice) {
         clearTimeout(voice.timer);
-        if (panel === panelReadback && model.project === project) ST.noteOff(voice);
+        if (context === projectContext && model.project === project) ST.noteOff(voice);
         active.delete(key);
       }
-      var connectedToTarget = () => panel === panelReadback && model.project === project && midi.isDuplex();
+      var connectedToTarget = () => context === projectContext && model.project === project && midi.isDuplex();
       try {
         var cycleStart = performance.now();
         do {
@@ -558,6 +540,7 @@
   var refreshAfterTransfer = false;
   function requestAll() {
     if (!midi.isDuplex()) return;
+    var session = midi.session;
     var q = [[1, 0x10, 0x15], PANEL_MODE, [1, 0x10, 0x20], [1, 0x10, 0x21], [1, 0x10, 0x22], PANEL_TRACK, [1, 0x10, 0x1E], [0x71, 0x10, 4], [0x71, 0x50, 0], [0x30, 0x40, 0x76], [0x30, 0x40, 0x7C], [0x30, 0x40, 0x68], [0x30, 0x40, 0x7E], [0x30, 0x40, 0x7F], [0, 0, 0], [0, 0, 0x25]];
     q.push([1, 0x10, 0x02], [1, 0x10, 0x18], [1, 0x10, 0x28], trackPageAddress(), SAMPLER_MUTE);
     q.push(PATTERN_SELECT_MODE);
@@ -577,13 +560,13 @@
       ...effects.requests({ scope: 'delay' }), ...effects.requests({ scope: 'single', track: model.selectedTrack }));
     q.forEach(function (a, i) {
       setTimeout(function () {
+        if (session !== midi.session) return;
         if (model.busy) refreshAfterTransfer = true;
         else req(a);
       }, 300 + i * 12);
     });
   }
 
-  var connection = window.createSeqtrakConnection(midi);
   function midiInputPort() {
     return connection.inputPort();
   }
@@ -599,30 +582,18 @@
   }
 
   /* ---------------- incoming ---------------- */
-  var clock = { count: 0, last: 0, startAt: 0, sceneStart: null };
-  function playbackStep(allowUnanchored = false) {
-    if (!model.playing || !allowUnanchored && midi.isDuplex() && !clock.startAt) return -1;
-    if (clock.last) return Math.floor(clock.count / 6);
-    if (!clock.startAt) return -1;
-    return Math.floor((performance.now() - clock.startAt) / (15000 / (model.bpm || 120)));
-  }
-  function resetPlaybackClock(startAt) {
-    clock.count = clock.last = 0;
-    clock.startAt = startAt;
-    clock.sceneStart = startAt ? 0 : null;
-  }
-  function sceneLength(row, project = P()) {
-    return row.length || Math.max(...row.patterns.map(function (pattern, track) { return project.len[track][pattern] || 16; }));
-  }
-  var songSceneTimer;
-  function watchSongScene() {
-    clearTimeout(songSceneTimer);
-    if (!midi.isDuplex() || model.mode !== 2 || !model.playing) return;
-    // Some automatic transitions only show up in the current scene query.
-    songSceneTimer = setTimeout(function () {
-      if (!model.busy) req([0x71, 0x10, 4]);
-      watchSongScene();
-    }, 180);
+  function advancePatternReservations(tick) {
+    for (var [track, task] of clockPatterns) {
+      if (tick < task.tick) continue;
+      clockPatterns.delete(track);
+      if (!model.busy && !model.recording && !model.sampling && model.mode === 0 &&
+          model.project === task.project && model.tracks[track].pattern === task.original && model.tracks[track].pendingPattern == null) {
+        param([0x30, 0x50 + track, 0x0F], [task.pattern]);
+        req([0x30, 0x50 + track, 0x0F]);
+      }
+      changed('pendingPattern', { src: 'page', track: track });
+    }
+    emit('step', { n: tick / 6, src: 'clock' });
   }
   var bankMsb = [], bankLsb = [], kitSoundWrite = null;
   function onMsg(e) {
@@ -639,32 +610,7 @@
       }
       return;
     }
-    if (s === 0xF8) {
-      if (model.playing) {
-        clock.count++; clock.last = performance.now();
-        if (clock.count % 6 === 0) {
-          for (var [track, task] of clockPatterns) {
-            if (clock.count < task.tick) continue;
-            clockPatterns.delete(track);
-            if (!model.busy && !model.recording && !model.sampling && model.mode === 0 &&
-                model.project === task.project && model.tracks[track].pattern === task.original && model.tracks[track].pendingPattern == null) {
-              param([0x30, 0x50 + track, 0x0F], [task.pattern]);
-              req([0x30, 0x50 + track, 0x0F]);
-            }
-            changed('pendingPattern', { src: 'page', track: track });
-          }
-          emit('step', { n: clock.count / 6, src: 'clock' });
-        }
-      }
-      return;
-    }
-    if (s === 0xFA || s === 0xFB) {
-      clearPendingPatterns();
-      setPlaying(true, true);
-      if (s === 0xFB) resetPlaybackClock(0);
-      return;
-    }
-    if (s === 0xFC) { setPlaying(false); return; }
+    if (playbackClock.receiveRealtime(s)) return;
     if (s === 0xFE) return;
     var t = s & 0xF0, ch = s & 15;
     if (ch > 10) return;
@@ -708,17 +654,6 @@
       changed('cc', { track: ch, cc: d[1], previous: previousValue, value: d[2], src: 'machine' });
     }
   }
-  function setPlaying(v, start) {
-    var known = model.transportKnown, changedPlaying = model.playing !== v;
-    model.transportKnown = true;
-    model.playing = v;
-    if (!v) { model.pendingScene = null; clock.sceneStart = null; clearPendingPatterns(); }
-    if (v && (changedPlaying || start)) resetPlaybackClock(start || known ? performance.now() : 0);
-    if (changedPlaying || !known) {
-      watchSongScene();
-      changed('playing', { src: 'machine' });
-    }
-  }
   var sceneBeforeAdd = null;
   var recordCommand = 0;
   function handleParam(a, v) {
@@ -759,9 +694,9 @@
       var reservedTrack = model.tracks[a[1] - 0x10];
       reservedTrack.pendingPattern = v0 === reservedTrack.pattern ? null : v0;
       ev = 'pendingPattern';
-    } else if (a[0] === 1 && a[2] === 0x36 && a[1] === 0x10 + panelReadback.track) {
-      if (v.length === 1 && v0 < 8 && (panelReadback.page !== v0 || model.stepPage !== v0)) {
-        panelReadback.page = model.stepPage = v0;
+    } else if (a[0] === 1 && a[2] === 0x36 && a[1] === 0x10 + panelState.current.track) {
+      if (v.length === 1 && v0 < 8 && (panelState.current.page !== v0 || model.stepPage !== v0)) {
+        panelState.confirm('page', model.stepPage = v0);
         ev = 'stepPage';
       }
     } else if (a[0] === 1 && a[1] === 0x10) {
@@ -773,15 +708,16 @@
           }
           break;
         case 0x15:
-          if (projectKnown && model.project !== v0) requestAll();
-          if (!projectKnown || model.project !== v0) {
+          if (hasCurrentProject() && model.project !== v0) requestAll();
+          if (!hasCurrentProject() || model.project !== v0) {
             var sameSlot = lastConfirmedProject === (v0 & 7);
             lastConfirmedProject = v0 & 7;
-            panelReadback = newPanelReadback(lastConfirmedProject);
-            clock.sceneStart = null;
+            var firstReply = !hasCurrentProject();
+            playbackClock.clearScene();
             clearPendingPatterns();
-            projectKnown = true;
-            model.project = v0 & 7;
+            projectContext = newProjectContext(lastConfirmedProject);
+            model.project = lastConfirmedProject;
+            panelState.selectProject(model.project, firstReply);
             effects.reset();
             scalePads.forEach(function (pads) { pads.length = 0; });
             P().drumLoaded = P().synthLoaded = false;
@@ -800,17 +736,17 @@
             ev = 'project';
           }
           break;
-        case 0x20: if (v.length === 1 && v0 < 2) setPlaying(v0 === 1); break;
+        case 0x20: if (v.length === 1 && v0 < 2) playbackClock.receivePlaying(v0 === 1); break;
         case 0x17:
-          if (v.length === 1 && (panelReadback.mode !== v0 || model.mode !== v0)) {
-            var returningToSequence = panelReadback.mode != null && v0 === 0;
-            panelReadback.mode = v0;
-            if (v0 !== 2) { panelReadback.scene = undefined; clock.sceneStart = null; }
+          if (v.length === 1 && (panelState.current.mode !== v0 || model.mode !== v0)) {
+            var returningToSequence = panelState.current.mode != null && v0 === 0;
+            panelState.confirm('mode', v0);
+            if (v0 !== 2) { panelState.confirm('scene', undefined); playbackClock.clearScene(); }
             model.mode = v0;
             if (v0 !== 0) { model.panelInputMode = null; clearPendingPatterns(); }
-            if (returningToSequence) { panelReadback.page = null; req(trackPageAddress()); }
+            if (returningToSequence) { panelState.confirm('page', null); req(trackPageAddress()); }
             if (v0 !== 2) model.pendingScene = null;
-            watchSongScene();
+            playbackClock.watchSongScene();
             ev = 'mode';
           }
           break;
@@ -819,18 +755,15 @@
           // Other panel values include held keys and temporary menus.
           var inputMode = PANEL_INPUT_MODES[v0];
           if (inputMode && inputMode !== model.panelInputMode) {
-            if (model.panelInputMode === 'keyboard' && inputMode !== 'keyboard') { panelReadback.page = null; req(trackPageAddress()); }
+            if (model.panelInputMode === 'keyboard' && inputMode !== 'keyboard') { panelState.confirm('page', null); req(trackPageAddress()); }
             model.panelInputMode = inputMode;
             ev = 'panelInputMode';
           }
           break;
         case 0x27:
           if (v.length === 1 && v0 < TRACKS.length) {
-            if (panelReadback.track !== v0 || model.selectedTrack !== v0) ev = 'selectedTrack';
-            confirmPanelTrack(v0);
-            if (panelReadback.track !== v0) {
-              panelReadback.track = v0;
-              panelReadback.page = null;
+            if (panelState.current.track !== v0 || model.selectedTrack !== v0) ev = 'selectedTrack';
+            if (panelState.confirmTrack(v0)) {
               req(trackPageAddress(v0));
               if (!model.busy) effects.requests({ scope: 'single', track: v0 }).forEach(req);
             }
@@ -866,7 +799,7 @@
           break;
         case 0x22:
           if (model.sampling && v0 === 0) {
-            panelReadback.page = null; req(trackPageAddress());
+            panelState.confirm('page', null); req(trackPageAddress());
             samplerTrim.reset(model.samplerKey);
             samplerTrim.refresh(model.samplerKey);
             samplerTone.reset(model.samplerKey);
@@ -888,18 +821,11 @@
     } else if (a[0] === 0x71 && v.length) {
       var scenes = P().song;
       if (a[1] === 0x10 && a[2] === 4 && v.length === 1 && v0 < 16) {
-        if (panelReadback.scene !== v0) {
-          if (model.playing && model.mode === 2 && panelReadback.scene != null) {
-            var step = playbackStep(true), previous = scenes?.[panelReadback.scene];
-            var elapsed = clock.sceneStart == null ? -1 : step - clock.sceneStart;
-            var length = previous && sceneLength(previous);
-            // In Song mode the launch is on a section boundary, even if the reply arrives later.
-            clock.sceneStart = !model.sceneLoop && length && elapsed >= length ?
-              clock.sceneStart + Math.floor(elapsed / length) * length : step >= 0 ? step : null;
-          }
+        if (panelState.current.scene !== v0) {
+          playbackClock.transitionScene(panelState.current.scene);
           ev = 'scene';
         }
-        panelReadback.scene = v0;
+        panelState.confirm('scene', v0);
         if (model.scene !== v0 || model.pendingScene === v0) {
           if (scenes) sceneBeforeAdd = v0 >= scenes.length ? scenes[model.scene] || sceneBeforeAdd : null;
           model.scene = v0;
@@ -959,13 +885,13 @@
       } else if (a[2] === 0x76) { model.bpm = (v0 << 7) | v1; ev = 'bpm'; }
       else if (a[2] === 0x7A && v.length === 2) { model.launchQuantize = (v0 << 7) | v1; ev = 'launchQuantize'; }
       else if (a[2] === 0x7C) { model.swing = ((v0 << 7) | v1) - 128; ev = 'swing'; }
-      else if (a[2] === 0x68) { panelReadback.solo = model.solo = v0 ? v0 - 1 : -1; ev = 'solo'; }
+      else if (a[2] === 0x68) { panelState.confirm('solo', model.solo = v0 ? v0 - 1 : -1); ev = 'solo'; }
       else if (a[2] === 0x7E && v0 < 8) {
-        panelReadback.scale = model.scale = v0;
+        panelState.confirm('scale', model.scale = v0);
         if (scalePads[v0].length < 7) requestScalePads(v0);
         ev = 'scale';
       }
-      else if (a[2] === 0x7F) { panelReadback.key = model.key = clamp(v0 - 0x40, 0, 11); ev = 'key'; }
+      else if (a[2] === 0x7F) { panelState.confirm('key', model.key = clamp(v0 - 0x40, 0, 11)); ev = 'key'; }
       else if (a[2] === 0x79 && v.length === 1 && v0 < 2) {
         var count = v0 ? 6 : 3;
         if (model.patternCount !== count) {
@@ -980,21 +906,21 @@
       if (a[2] === 0x0F && v.length === 1 && v0 < 6) {
         var currentTrack = model.tracks[t];
         unchanged = currentTrack.pattern === v0;
-        if (panelReadback.track === t && panelReadback.patterns[t] !== v0) {
-          panelReadback.page = null;
+        if (panelState.current.track === t && panelState.current.patterns[t] !== v0) {
+          panelState.confirm('page', null);
           req(trackPageAddress(t));
         }
         if (currentTrack.pattern !== v0 || currentTrack.pendingPattern === v0) currentTrack.pendingPattern = null;
-        panelReadback.patterns[t] = currentTrack.pattern = v0;
+        panelState.confirmTrackValue('patterns', t, currentTrack.pattern = v0);
         ev = 'pattern';
       }
       else if (a[2] === 0x29) {
         var muted = v0 > 0;
         unchanged = model.tracks[t].muted === muted;
-        panelReadback.mutes[t] = model.tracks[t].muted = muted;
+        panelState.confirmTrackValue('mutes', t, model.tracks[t].muted = muted);
         ev = 'mute';
       }
-      else if (a[2] === 0x0C && isNote(t)) { panelReadback.octaves[t] = model.tracks[t].octave = v0 - 0x40; ev = 'octave'; }
+      else if (a[2] === 0x0C && isNote(t)) { panelState.confirmTrackValue('octaves', t, model.tracks[t].octave = v0 - 0x40); ev = 'octave'; }
       else if (a[2] >= 0x16 && a[2] <= 0x20 && (a[2] - 0x16) % 2 === 0) {
         var n = (v0 << 7) | v1, pattern = (a[2] - 0x16) / 2;
         if (n >= 1 && n <= 128) {
@@ -1005,8 +931,8 @@
           }
           knownLengths[model.project].add(t + ':' + pattern);
           unchanged = P().len[t][pattern] === previousLength;
-          if (panelReadback.track === t && panelReadback.patterns[t] === pattern && panelReadback.page * 16 >= n) {
-            panelReadback.page = null; req(trackPageAddress(t));
+          if (panelState.current.track === t && panelState.current.patterns[t] === pattern && panelState.current.page * 16 >= n) {
+            panelState.confirm('page', null); req(trackPageAddress(t));
           }
           ev = 'length';
         }
@@ -1028,7 +954,7 @@
     }
     else if (a[0] === 0x77 && a[1] === 0x01 && v.length === 2 && (a[2] === 0x20 || a[2] === 0x21)) {
       var drumProject = P();
-      var hasDrumPattern = projectKnown && ST.hasPatternContent(v0, v1) && isDrum(v0) && v1 < 6;
+      var hasDrumPattern = hasCurrentProject() && ST.hasPatternContent(v0, v1) && isDrum(v0) && v1 < 6;
       if (a[2] === 0x20) {
         drumClipboard = hasDrumPattern ? {
           project: model.project,
@@ -1041,7 +967,7 @@
         drumProject.drumDetails[v0][v1] = structuredClone(drumClipboard.details);
         drumProject.len[v0][v1] = drumClipboard.length;
         ev = 'drum';
-      } else if (projectKnown && v0 < TRACKS.length && v1 < 6) {
+      } else if (hasCurrentProject() && v0 < TRACKS.length && v1 < 6) {
         invalidatePatternContent(v0, v1);
         ev = 'patternPaste';
       }
@@ -1054,9 +980,9 @@
         var pattern = curPat(track), project = P();
         var key = track + ':' + pattern, draft = rangeDrafts[model.project].get(key);
         if (draft?.steps[v0]) {
-          var sent = nativeSent.get(key);
-          var echo = a[2] === 0 && sent?.has(v0) &&
-            (kind === 0 && sent.get(v0) === v[2] || kind === 0x20 && sent.get(v0) === null);
+          var sent = draftWriter.expectedDrumStep(key, v0);
+          var echo = a[2] === 0 && sent !== undefined &&
+            (kind === 0 && sent === v[2] || kind === 0x20 && sent === null);
           if (!echo) markRangeConflict(model.project, key, v0);
           return;
         }
@@ -1143,14 +1069,19 @@
     emit('progress', { label: label, frac: frac, text: text || '', inline: inlineProjectProgress });
     if (!model.busy) scheduleNativeDrums();
   }
-  var transfer = window.createSeqtrakProjectTransfer(tx, needDuplex, progress);
+  var transfer = window.createSeqtrakProjectTransfer(tx, needDuplex, progress, { getSession: () => midi.session });
 
-  async function startWifiClient() {
-    param([0, 0, 0x16], [1], true);
+  function wifiParam(session, addr, value) {
+    if (session !== midi.session) throw new Error('设备连接已切换');
+    param(addr, value, true);
+  }
+
+  async function startWifiClient(session) {
+    wifiParam(session, [0, 0, 0x16], [1]);
     await sleep(900);
-    param([0, 0x60, 1], [1], true);
+    wifiParam(session, [0, 0x60, 1], [1]);
     await sleep(900);
-    param([0, 0x61, 2], [1], true);
+    wifiParam(session, [0, 0x61, 2], [1]);
     await sleep(3400);
   }
 
@@ -1160,27 +1091,41 @@
     return String.fromCharCode.apply(null, address).split('\0', 1)[0];
   }
 
-  async function withWifiContent(operation, retryMissingAddress = true) {
+  async function readWifiConnection() {
+    var mode = (await readParam([0, 0x60, 0]))[0];
+    if (mode !== 0) return { network: '', address: '' };
+    var name = await readParam([0, 0x61, 0x10]);
+    var network = String.fromCharCode.apply(null, name).split('\0', 1)[0];
+    var radioOn = (await readParam([0, 0, 0x16]))[0] === 1;
+    var address = radioOn ? await readWifiAddress(0) : '';
+    return { network: network, address: address === '0.0.0.0' ? '' : address, radioOn: radioOn };
+  }
+
+  async function readContentFlags() {
+    var dataTransfer = await readParam([1, 0x10, 0x2F]);
+    var contentMode = await readParam([1, 0x10, 0x01]);
+    return [dataTransfer[0], contentMode[0]];
+  }
+
+  async function startSavedWifiClient(radioOn, session = midi.session) {
+    if ((await readContentFlags()).includes(1)) throw new Error('真机正在传输，请在传输结束后重试');
+    if (radioOn) {
+      wifiParam(session, [0, 0x61, 2], [0]);
+      await sleep(240);
+    }
+    await startWifiClient(session);
+  }
+
+  async function withWifiContent(operation) {
     var radioOn = (await readParam([0, 0, 0x16]))[0] !== 0;
-    var usb = ST.hasUsbMidi();
-    var discover = retryMissingAddress && !usb && window.SeqtrakWifi?.discover;
-    var mode = discover || (!radioOn && !usb) ? (await readParam([0, 0x60, 0]))[0] : null;
+    var canStartWifi = connection.capabilities().wifiSetup;
+    var discover = canStartWifi && window.SeqtrakWifi?.discover;
+    var mode = discover || (!radioOn && canStartWifi) ? (await readParam([0, 0x60, 0]))[0] : null;
     var address = radioOn && discover ? await readWifiAddress(mode) : null;
-    var readContentFlags = async function () {
-      var dataTransfer = await readParam([1, 0x10, 0x2F]);
-      var contentMode = await readParam([1, 0x10, 0x01]);
-      return [dataTransfer[0], contentMode[0]];
-    };
     if (!radioOn || address === '' || address === '0.0.0.0') {
-      if (usb) throw new Error('Wi-Fi 尚未开启。请选择 SEQTRAK 的蓝牙 MIDI 端口以恢复已保存的连接');
+      if (!canStartWifi) throw new Error('Wi-Fi 尚未开启。请选择 SEQTRAK 的蓝牙 MIDI 端口以恢复已保存的连接');
       if (mode !== 0) throw new Error('请先连接 SEQTRAK 的 Wi-Fi 热点');
-      if ((await readContentFlags()).includes(1)) throw new Error('真机正在传输，请在传输结束后重试');
-      if (radioOn) {
-        // The radio may stay on without a lease. Re-arm association without rewriting credentials.
-        param([0, 0x61, 2], [0], true);
-        await sleep(240);
-      }
-      await startWifiClient();
+      await startSavedWifiClient(radioOn);
     }
     return transfer.withContent(operation, async function () {
       try {
@@ -1193,103 +1138,26 @@
     });
   }
 
-  async function withWifiProjectRead(operation) {
-    try {
-      return await withWifiContent(operation);
-    } catch (error) {
-      if (error.code !== 'SEQTRAK_PROJECT_STREAM_INTERRUPTED') throw error;
-    }
-    // Reopen only the read after the device leaves content mode.
-    await sleep(2200);
-    return withWifiContent(operation);
-  }
-
-  var projectSync = { sequence: [], arrangement: [] };
-  function projectIO(project, label, section, quiet = false) {
-    var panel = panelReadback, route = connection.files('auto', true), wifi = route.wifi;
-    var prepared, original, phase = '';
-    function report(text, detail, failed, active = false) {
-      if (!section) return;
-      projectSync[section][project] = { text: text, detail: detail || text, failed: !!failed, active: active };
-      emit('projectSync', { project: project, section: section, quiet: quiet });
-    }
-    function stage(text, fraction) {
-      phase = text;
-      report(text, label + ' · 工程 ' + (project + 1) + (wifi ? ' · Wi-Fi' : route.kind === 'usb' ? ' · USB' : ' · MIDI'), false, true);
-      if (!quiet) progress(label, fraction, text);
-    }
-    function assertTarget() {
-      needDuplex();
-      if (panel !== panelReadback || !projectKnown || project !== model.project) throw new Error('工程或连接已切换');
-      if (model.playing || model.recording || model.recordPending || model.sampling) throw new Error('请停播并结束录音或采样');
-    }
-    async function read(from, to, purpose = '正在读取工程') {
-      stage(purpose, from);
-      if (route.problem) throw new Error(route.problem);
-      if (wifi) {
-        if (model.playing || model.recording || model.recordPending || model.sampling) throw new Error('请停播并结束录音或采样后读取工程');
-      }
-      if (purpose === '读回核对') {
-        assertTarget();
-        var verified = wifi ? await withWifiProjectRead(prepared ? prepared.read : function () { return wifi.readProject(project + 1); }) :
-          await transfer.backup(project, quiet ? '' : label, from, to);
-        assertTarget();
-        return verified;
-      }
-      if (purpose === '写入前读取' && wifi) {
-        prepared = await withWifiProjectRead(function () { return wifi.prepareProject(project + 1); });
-        original = prepared.image;
-      } else {
-        original = wifi ? await withWifiProjectRead(function () { return wifi.readProject(project + 1); }) :
-          await transfer.backup(project, quiet ? '' : label, from, to);
-      }
-      if (panel !== panelReadback) throw new Error('连接已切换，请重新读取');
-      return original;
-    }
-    async function write(image, from, verifyAt, beforeWrite, readBack) {
-      stage('正在写入机器', from);
-      var submitted = false, warning;
-      var start = function () {
-        assertTarget();
-        beforeWrite?.();
-        submitted = true;
-      };
-      try {
-        if (wifi) await withWifiContent(function () { return prepared.write(image, start); });
-        else await transfer.restore(image, label, from, verifyAt, project, start, { reuseAssetsFrom: original });
-      } catch (error) {
-        if (!submitted) throw error;
-        warning = error.message;
-      }
-      try {
-        if (prepared) await sleep(2200);
-        assertTarget();
-        const readProject = () => read(verifyAt, 0.99, '读回核对');
-        if (readBack) stage('读回核对', verifyAt);
-        const result = readBack ? await readBack(readProject) : await readProject();
-        assertTarget();
-        return { image: result, warning };
-      }
-      catch (error) { return { image: null, warning: [warning, error.message].filter(Boolean).join(' · ') }; }
-    }
-    return { read: read, write: write, report: report, stage: stage, assertTarget: assertTarget, run: async function (operation) {
-      inlineProjectProgress = section;
-      try { return await operation(); }
-      catch (error) {
-        var failed = { '正在读取工程': '读取失败', '写入前读取': '写入前读取失败', '正在合并草稿': '草稿未写入',
-          '正在发送鼓格': '鼓格发送未完成', '正在写入机器': '写入未完成', '读回核对': quiet ? '鼓格待核对' : '写入待确认' }[phase];
-        report(failed || '同步失败', error.message, true);
-        throw error;
-      } finally {
-        if (!quiet) progress(label, 1, '');
-        inlineProjectProgress = null;
-      }
-    } };
-  }
+  var connection = window.createSeqtrakConnection(midi);
+  var projectTransport = window.createSeqtrakProjectIO({
+    model: model, transfer: transfer, needDuplex: needDuplex, getProjectContext: () => projectContext,
+    hasCurrentProject, connection: connection,
+    withWifiContent: withWifiContent, sleep: sleep, emit: emit, progress: progress,
+    setInlineProgress: section => { inlineProjectProgress = section; }
+  });
+  var projectIO = projectTransport.open;
 
   /* serialize heavy jobs */
   var Q = Promise.resolve();
-  function queue(fn) { var r = Q.then(function () { return fn(); }); Q = r.catch(function () {}); return r; }
+  function queue(fn) {
+    var session = midi.session;
+    var r = Q.then(function () {
+      if (session !== midi.session) throw new Error('连接已切换，原操作已中止');
+      return fn();
+    });
+    Q = r.catch(function () {});
+    return r;
+  }
   async function writeSamplerPlaybackMode(key, value) {
     var address = [0x41, (key << 4) | 0x0A, 8];
     param(address, [value]);
@@ -1305,7 +1173,7 @@
     return queue(async function () {
       needDuplex();
       if (!Number.isInteger(key) || !SAMPLER_NOTES[key]) throw new Error('请选择 SAMPLER 琴键 1–7');
-      if (!projectKnown || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
+      if (!hasCurrentProject() || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
       var current = samplerTrim.get(key) || await samplerTrim.read(key);
       if (model.project !== project || model.sampling) throw new Error('工程或采样状态已变化');
       if (current.endFrame === 0) throw new Error('这个琴键没有采样');
@@ -1327,7 +1195,7 @@
     deviceImages[proj] = img;
     var pr = model.projects[proj] || (model.projects[proj] = projectStore.emptyProject());
     var segments = [], drumLoaded = true, noteLoaded = true;
-    var liveContents = projectKnown && proj === model.project ? panelReadback.contents : null;
+    var liveContents = hasCurrentProject() && proj === model.project ? projectContext.confirmedPatterns : null;
     for (var t = 0; t < TRACKS.length; t++) {
       var type = img.patternType(t, 0);
       if (type && t < 7) updateTrackType(proj, t, type);
@@ -1386,254 +1254,21 @@
     return remaining.concat(note);
   }
 
-  /* Backup → edit selected NTrk or DTrk → restore. */
-  function manualRanges(project = model.project) {
-    return new Map([...rangeDrafts[project]].filter(function ([, draft]) { return !draft.native; }));
-  }
-  function pendingCount() { return pending[model.project].size + manualRanges().size; }
-  function nativeCount() {
-    return [...rangeDrafts[model.project].values()].reduce(function (count, draft) {
-      return count + (draft.native ? Object.keys(draft.steps).length : 0);
-    }, 0);
-  }
   function readRangePattern(image, track, pattern, type) {
     return type === 'drum' ? image.readDrumPattern(track, pattern) : image.readNotePattern(track, pattern);
   }
-  function markRangeConflict(project, key, step) {
-    var drafts = rangeDrafts[project], draft = drafts.get(key);
-    if (!draft?.steps[step] || draft.steps[step].conflict) return;
-    drafts.set(key, { ...draft, native: false, steps: { ...draft.steps, [step]: { ...draft.steps[step], conflict: true } } });
-    projectStore.save(model);
-    emit('dirty', { count: pendingCount() });
-  }
-  function settleRangeDraft(project, key, submitted) {
-    var drafts = rangeDrafts[project], latest = drafts.get(key);
-    if (!latest) return;
-    var steps = { ...latest.steps };
-    for (var [step, edit] of Object.entries(submitted.steps)) {
-      if (!steps[step]) continue;
-      if (steps[step] === edit || JSON.stringify(steps[step].after) === JSON.stringify(edit.after)) delete steps[step];
-      else steps[step] = { ...steps[step], before: edit.after };
-    }
-    if (Object.keys(steps).length) drafts.set(key, { ...latest, steps });
-    else drafts.delete(key);
-  }
-  function scheduleNativeDrums() {
-    clearTimeout(nativeTimer);
-    if (nativeRunning || !nativeCount() || model.busy || !projectKnown || !midi.isDuplex() ||
-        model.playing || model.recording || model.recordPending || model.sampling) return;
-    var project = model.project;
-    nativeTimer = setTimeout(function () {
-      queue(async function () {
-        if (project !== model.project || !projectKnown || !midi.isDuplex() || model.busy ||
-            model.playing || model.recording || model.recordPending || model.sampling) return;
-        var drafts = rangeDrafts[project];
-        var batch = [...drafts].filter(function ([, draft]) { return draft.native; });
-        if (!batch.length) return;
-        var panel = panelReadback, label = '核对鼓格', ranges = window.SeqtrakPatternSteps;
-        nativeRunning = true;
-        model.busy = label;
-        emit('dirty', { count: pendingCount() });
-        var io = projectIO(project, label, 'sequence', true);
-        await io.run(async function () {
-          var submitted = [];
-          io.stage('正在发送鼓格', 0);
-          if ((await readParam([1, 0x10, 0x15]))[0] !== project || panel !== panelReadback) throw new Error('工程已切换');
-          for (var [key, draft] of batch) {
-            var [track, pattern] = key.split(':').map(Number);
-            var actual = (await readParam([0x30, 0x50 + track, 0x0F]))[0];
-            if (panel !== panelReadback || project !== model.project ||
-                model.playing || model.recording || model.sampling) throw new Error('真机位置已改变');
-            if (!drafts.get(key)?.native) continue;
-            if (actual !== pattern || !isDrum(track)) {
-              drafts.set(key, { ...drafts.get(key), native: false });
-              continue;
-            }
-            var ops = [];
-            var sent = new Map();
-            nativeSent.set(key, sent);
-            for (var [step, edit] of Object.entries(draft.steps)) {
-              if (JSON.stringify(edit.before) === JSON.stringify(edit.after)) continue;
-              var velocity = edit.after.steps[step];
-              sent.set(+step, velocity ?? null);
-              ops.push(velocity == null ? drumDel.bind(null, track, +step) : drumAdd.bind(null, track, +step, velocity));
-            }
-            await paced(ops);
-            submitted.push([key, draft]);
-          }
-          if (!submitted.length) {
-            io.report('鼓格待写入', '真机上的 Pattern 已切换，改动仍在草稿中', true);
-            return;
-          }
-          var checked = await io.read(0, 1, '读回核对'), mismatch = false;
-          for (var [key, draft] of submitted) {
-            var [track, pattern] = key.split(':').map(Number), actual = checked.readDrumPattern(track, pattern);
-            var verified = {};
-            for (var [step, edit] of Object.entries(draft.steps)) {
-              if (actual && JSON.stringify(ranges.snapshot('drum', actual, +step, +step + 1)) === JSON.stringify(edit.after)) {
-                verified[step] = edit;
-              } else { markRangeConflict(project, key, step); mismatch = true; }
-            }
-            settleRangeDraft(project, key, { steps: verified });
-          }
-          if (!drafts.size && !pending[project].size) heldSlots.delete(project);
-          cacheImage(project, checked);
-          changed('patternEdit', { src: 'machine' });
-          io.report(mismatch ? '真机鼓格与草稿不同' : '鼓格已核对', undefined, mismatch);
-        }).catch(function () {
-          for (var [key] of batch) if (drafts.has(key)) drafts.set(key, { ...drafts.get(key), native: false });
-        }).finally(function () {
-          nativeSent.clear();
-          model.busy = null;
-          nativeRunning = false;
-          projectStore.save(model);
-          emit('dirty', { count: pendingCount() });
-          scheduleNativeDrums();
-        });
-      });
-    }, 650);
-  }
-  function stageNotes(track, pattern, notes, draft) {
-    var key = track + ':' + pattern;
-    P().notes[track][pattern] = notes;
-    pending[model.project].set(key, notes);
-    if (draft) pianoDrafts[model.project].add(key);
-    if (!midi.isDuplex() || !projectKnown) heldSlots.add(model.project);
-  }
-  function projectWrite(edits, label, confirmed, confirmedRanges, overwriteRangeConflicts) {
-    var proj = model.project, targetPanel = panelReadback;
-    return queue(async function () {
-      needDuplex();
-      if (!projectKnown || proj !== model.project || targetPanel !== panelReadback) throw new Error('工程或连接已切换，请重新确认写入');
-      if (model.playing || model.recording || model.recordPending || model.sampling) throw new Error('请停播并结束录音或采样后写入');
-      var dirty = pending[proj], manual = pianoDrafts[proj], pr = model.projects[proj], held = heldSlots.has(proj);
-      var all = edits.slice(), keys = new Set(edits.map(e => e.track + ':' + e.pattern));
-      if (edits.some(e => manual.has(e.track + ':' + e.pattern) || held && dirty.has(e.track + ':' + e.pattern))) {
-        throw new Error('请先处理这套 Pattern 的未写草稿');
-      }
-      var versions = new Map();
-      for (var [key, notes] of dirty) {
-        if ((overwriteRangeConflicts || held || manual.has(key)) && confirmed?.get(key) !== notes) continue;
-        versions.set(key, notes);
-        if (keys.has(key)) continue;
-        var [track, pattern] = key.split(':').map(Number);
-        all.push({ track, pattern, notes, replace: true, keepTail: true, length: pr.len[track][pattern] });
-        keys.add(key);
-      }
-      var ranges = window.SeqtrakPatternSteps;
-      var rangeEdits = [...(confirmedRanges || [])].filter(function ([key, draft]) { return rangeDrafts[proj].get(key) === draft; });
-      if (confirmedRanges?.size && rangeEdits.length !== confirmedRanges.size) throw new Error('等待写入时草稿已改变，请重新确认');
-      if (!all.length && !rangeEdits.length) {
-        if (confirmed?.size && dirty.size) throw new Error('等待写入时草稿已改变，请重新确认');
-        return { written: 0 };
-      }
-      clearTimeout(flushTimer);
-      var io = projectIO(proj, label, 'sequence');
-      return io.run(async function () {
-        var img = await io.read(0.01, 0.5, '写入前读取');
-        io.stage('正在合并草稿', 0.5);
-        cacheImage(proj, img, keys);
-        var applied = all.map(function (e) {
-          var key = e.track + ':' + e.pattern;
-          var before = img.capturePattern(e.track, e.pattern);
-          var a = img.seg(e.track, e.pattern, e.kitStep ? 'DTrk' : 'NTrk'), cur = img.readSeg(a);
-          var len = e.length || (knownLengths[proj].has(key) ? pr.len[e.track][e.pattern] : cur.length) || 16;
-          var notes;
-          if (e.kitStep) notes = applyDrumKitStep(cur.notes, e.kitStep, e.kitStep.on);
-          else {
-            var updates = e.keepTail ? e.notes : e.notes.filter(n => n.step * 120 + (n.tickOffset || 0) < len * 120);
-            if (e.replace) notes = updates.slice();
-            else notes = window.SeqtrakPatternSteps.mergeNotes(versions.get(key) || cur.notes, updates);
-          }
-          var noteEnd = notes.reduce((end, n) => Math.max(end, 1 + Math.floor((n.step * 120 + (n.tickOffset || 0)) / 120)), 0);
-          var encodedLength = noteEnd > len ? Math.max(noteEnd, cur.length || 0) : len;
-          img.writeSeg(a, notes, encodedLength);
-          if (e.length || encodedLength !== len) img.writePatternLength(e.track, e.pattern, len);
-          var after = img.capturePattern(e.track, e.pattern);
-          return { key, edit: e, after, changed: !img.matchesPattern(e.track, e.pattern, before) };
-        });
-        var rangeChanged = false;
-        for (var [key, draft] of rangeEdits) {
-          var [track, pattern] = key.split(':').map(Number);
-          var current = readRangePattern(img, track, pattern, draft.type);
-          var length = img.patternLength(track, pattern);
-          if (img.patternType(track, pattern) !== draft.type || !current || Object.keys(draft.steps).some(step => +step >= length)) {
-            throw new Error(TRACKS[track].name + ' 的轨道类型或 Pattern 长度已改动，草稿已保留');
-          }
-          var notes = current.notes;
-          for (var [step, edit] of Object.entries(draft.steps)) {
-            var index = +step, actual = JSON.stringify(ranges.snapshot(draft.type, current, index, index + 1));
-            if (actual === JSON.stringify(edit.after)) continue;
-            if (actual !== JSON.stringify(edit.before) && !(overwriteRangeConflicts && edit.conflict)) {
-              markRangeConflict(proj, key, step);
-              throw new Error(TRACKS[track].name + ' 第 ' + (index + 1) + ' 格已在真机改动，草稿已保留');
-            }
-            rangeChanged = true;
-            if (draft.type === 'drum') img.writeDrumRange(track, pattern, index, index + 1, edit.after);
-            else notes = ranges.replaceNotes(notes, index, index + 1, edit.after.notes);
-          }
-          if (notes && notes !== current.notes) {
-            img.writeSeg(img.seg(track, pattern, draft.type === 'drumkit' ? 'DTrk' : 'NTrk'), notes, Math.max(length, current.length ?? 0));
-          }
-        }
-        io.assertTarget();
-        var wroteProject = applied.some(function (result) { return result.changed; }) || rangeChanged;
-        var checked = img, warning;
-        if (wroteProject) ({ image: checked, warning } = await io.write(img, 0.5, 0.77));
-        if (!checked) throw new Error(warning);
-        for (var result of applied) {
-          var e = result.edit;
-          if (!checked.matchesPattern(e.track, e.pattern, result.after)) {
-            throw new Error(warning || TRACKS[e.track].name + ' 的 Pattern 读回与草稿不一致，草稿已保留');
-          }
-        }
-        for (var [key, draft] of rangeEdits) {
-          var [track, pattern] = key.split(':').map(Number);
-          var actual = readRangePattern(checked, track, pattern, draft.type);
-          if (!actual || !Object.entries(draft.steps).every(function ([step, edit]) {
-            return JSON.stringify(ranges.snapshot(draft.type, actual, +step, +step + 1)) === JSON.stringify(edit.after);
-          })) throw new Error(warning || '真机读回与草稿不一致，草稿已保留');
-        }
-        for (var [key, draft] of rangeEdits) settleRangeDraft(proj, key, draft);
-        for (var result of applied) {
-          var e = result.edit;
-          if (dirty.get(result.key) !== versions.get(result.key)) continue; // A newer local edit owns this Pattern.
-          dirty.delete(result.key);
-          manual.delete(result.key);
-          if (e.kitStep) ST.selectDrumKitKey({ track: e.track, key: DRUMKIT_NOTES.indexOf(e.kitStep.note) });
-        }
-        cacheImage(proj, checked);
-        if (!dirty.size && !rangeDrafts[proj].size) heldSlots.delete(proj);
-        io.report(wroteProject ? '已写入并核对' : '真机内容已一致');
-        changed('synth', { src: 'write' });
-        emit('synced', { ok: true, project: proj });
-        scheduleFlush();
-        return { written: all.length + rangeEdits.length };
-      }).catch(function (err) {
-        if (dirty.size) heldSlots.add(proj);
-        throw err;
-      });
-    }).catch(function (error) {
-      emit('synced', { ok: false, project: proj, error: error.message });
-      throw error;
-    });
-  }
-  function scheduleFlush() {
-    clearTimeout(flushTimer);
-    var proj = model.project;
-    var autoCount = () => pending[proj].size - pianoDrafts[proj].size;
-    emit('dirty', { count: pendingCount() });
-    if (!midi.isDuplex() || !projectKnown || !autoCount() || heldSlots.has(proj)) return;
-    flushTimer = setTimeout(function () {
-      if (proj !== model.project || !autoCount() || heldSlots.has(proj)) return;
-      if (model.busy || model.playing || model.recording || model.recordPending || model.sampling) { scheduleFlush(); return; }
-      projectWrite([], '写入 Synth 轨').catch(function () { /* The synced event reports the error. */ });
-    }, 1500);
-  }
+  var draftWriter = window.createSeqtrakDraftWriter({
+    model, projectStore, knownLengths, getProjectContext: () => projectContext, hasCurrentProject,
+    getProject: P, isDuplex: midi.isDuplex, queue, projectIO, needDuplex, readParam, drumDel, drumAdd, paced,
+    isDrum, cacheImage, applyDrumKitStep, readRangePattern, selectDrumKitKey: args => ST.selectDrumKitKey(args),
+    tracks: TRACKS, drumKitNotes: DRUMKIT_NOTES, changed, emit
+  });
+  var { holdPendingSlots, manualRanges, pendingCount, nativeCount, markRangeConflict, scheduleNativeDrums,
+    stageNotes, projectWrite, scheduleFlush } = draftWriter;
   function editPatternImage(project, label, edit, verify, writeSteps) {
     return queue(async function () {
       need();
-      if (!projectKnown || project !== model.project) throw new Error('工程已切换，请重新选择 Pattern');
+      if (!hasCurrentProject() || project !== model.project) throw new Error('工程已切换，请重新选择 Pattern');
       if (model.playing || model.recording || model.recordPending || model.sampling) throw new Error('停播后再编辑 Pattern');
       if (pendingCount()) throw new Error('请先写入音序修改');
       var io = projectIO(project, label, 'sequence');
@@ -1648,7 +1283,7 @@
           var written = writeSteps && await writeSteps();
           var warning;
           if (written) img = await io.read(0.58, 0.99, '读回核对');
-          else ({ image: img, warning } = await io.write(img, 0.5, 0.84));
+          else ({ readback: img, warning } = await io.write(img, 0.5, 0.84));
           if (!img || !(verify ? verify(img) : img.matchesPattern(track, pattern, expected))) {
             throw new Error(warning || '机器读回的 Pattern 与修改不一致');
           }
@@ -1661,7 +1296,7 @@
     });
   }
   function invalidatePatternContent(track, pattern) {
-    panelReadback.contents.delete(track + ':' + pattern);
+    projectContext.confirmedPatterns.delete(track + ':' + pattern);
     if (isDrum(track)) P().drumLoaded = false;
     else P().synthLoaded = false;
   }
@@ -1685,18 +1320,18 @@
   }
   async function ensurePatternContent(track, pattern, refresh = false, signal) {
     needDuplex();
-    const context = panelReadback, key = track + ':' + pattern;
-    if (!projectKnown) throw new Error('正在读取机器上的工程编号');
+    const context = projectContext, key = track + ':' + pattern;
+    if (!hasCurrentProject()) throw new Error('正在读取机器上的工程编号');
     if (!refresh && ST.hasPatternContent(track, pattern)) return;
     if (ST.hasPendingPatternEdits(track, pattern)) throw new Error('请先处理这套 Pattern 尚未写入的修改');
     if (!canReadPatternDirectly(track, pattern)) {
       await ST.readProjectSynth({});
-      if (context !== panelReadback || !ST.hasPatternContent(track, pattern)) throw new Error('未读到这套 Pattern');
+      if (context !== projectContext || !ST.hasPatternContent(track, pattern)) throw new Error('未读到这套 Pattern');
       return;
     }
     await queue(async function () {
       if (signal?.aborted) return;
-      if (context !== panelReadback || curPat(track) !== pattern) throw new Error('工程或 Pattern 已切换');
+      if (context !== projectContext || curPat(track) !== pattern) throw new Error('工程或 Pattern 已切换');
       if (!refresh && ST.hasPatternContent(track, pattern)) return;
       if (refresh) invalidatePatternContent(track, pattern);
       const activeAddress = [0x30, 0x50 + track, 0x0f];
@@ -1719,28 +1354,28 @@
           for (let step = 0; step < length; step++) {
             const { hit, detail } = await readDrumCell(track, step);
             if (signal?.aborted) return;
-            if (modified || context !== panelReadback || curPat(track) !== pattern) throw new Error('读取期间 Pattern 已切换');
+            if (modified || context !== projectContext || curPat(track) !== pattern) throw new Error('读取期间 Pattern 已切换');
             if (hit.length) steps[step] = hit[1];
             if (Object.keys(detail).length) details[step] = detail;
           }
         } finally { stop(); }
         P().drum[track][pattern] = steps;
         P().drumDetails[track][pattern] = details;
-        context.contents.add(key);
+        context.confirmedPatterns.add(key);
         changed('drum', { src: 'machine', track, pattern });
         return;
       }
       const notes = [], part = track - 7;
       let changedDuringRead = false;
       const off = ST.on(event => {
-        if (event.type === 'change' && (context !== panelReadback || curPat(track) !== pattern ||
+        if (event.type === 'change' && (context !== projectContext || curPat(track) !== pattern ||
             event.track === track && ['trackType', 'synth', 'patternEdit'].includes(event.what))) changedDuringRead = true;
       });
       try {
         for (let index = 0; index < 2048; index++) {
           const data = await readParam([0x75, part * 16 + (index >> 7), index & 127]);
           if (signal?.aborted) return;
-          if (changedDuringRead || context !== panelReadback || curPat(track) !== pattern) throw new Error('读取期间 Pattern 已变化，请重试');
+          if (changedDuringRead || context !== projectContext || curPat(track) !== pattern) throw new Error('读取期间 Pattern 已变化，请重试');
           if (!data.length) break;
           if (data.length !== 8 || data[2] !== 0) throw new Error('未识别真机音符格式');
           const tick = data[0] * 128 + data[1], step = Math.round(tick / 120);
@@ -1749,7 +1384,7 @@
           notes.push(note);
         }
         P().notes[track][pattern] = notes;
-        context.contents.add(key);
+        context.confirmedPatterns.add(key);
       } finally { off(); }
       changed('synth', { src: 'machine', track, pattern });
     });
@@ -1757,7 +1392,7 @@
   async function editLivePattern(args, project, type, before, after) {
     var { track, pattern, start, length } = args, end = start + length;
     var pr = model.projects[project], key = track + ':' + pattern;
-    var panel = panelReadback, ranges = window.SeqtrakPatternSteps, image = deviceImages[project];
+    var context = projectContext, ranges = window.SeqtrakPatternSteps, image = deviceImages[project];
     if (!after) return null;
     const drumSteps = [], noteChanges = [];
     const tick = note => note.step * 120 + (note.tickOffset || 0);
@@ -1783,7 +1418,7 @@
       if (!noteChanges.length && args.verifyNote) noteChanges.push({ oldNote: args.verifyNote, verify: true });
     }
     const count = drumSteps.length + noteChanges.length;
-    if (!panel.contents.has(key)) throw new Error('请停播并先从机器读取这套 Pattern');
+    if (!context.confirmedPatterns.has(key)) throw new Error('请停播并先从机器读取这套 Pattern');
     if (ST.hasPendingPatternEdits(track, pattern, project)) throw new Error('请先处理这套 Pattern 尚未写入的旧修改');
     if (curPat(track) !== pattern || model.tracks[track].pendingPattern != null || model.pendingScene != null ||
         model.playing && (model.mode !== 0 || count !== 1)) return null;
@@ -1792,7 +1427,7 @@
     return queue(async function () {
       function assertTarget() {
         needDuplex();
-        if (panel !== panelReadback || !projectKnown || project !== model.project || curPat(track) !== pattern ||
+        if (context !== projectContext || !hasCurrentProject() || project !== model.project || curPat(track) !== pattern ||
             model.tracks[track].pendingPattern != null || model.pendingScene != null || trackType(track) !== type ||
             model.playing && (model.mode !== 0 || count !== 1) ||
             model.recording || model.recordPending || model.sampling || model.busy || model.synthPadHeld) {
@@ -1911,7 +1546,7 @@
         }
       } catch (error) {
         if (sent) {
-          if (panel === panelReadback) {
+          if (context === projectContext) {
             invalidatePatternContent(track, pattern);
             emit('patternReadback', { project, track, pattern });
           }
@@ -2026,28 +1661,24 @@
     TRACKS: TRACKS, NOTE_NAMES: NOTE_NAMES, SCALES: SCALES, SCALE_STEPS: SCALE_STEPS, DRUM_NOTE: DRUM_NOTE, DRUMKIT_NOTES: DRUMKIT_NOTES, SAMPLER_NOTES: SAMPLER_NOTES,
     noteName: noteName, isDrum: isDrum, isDrumKit: isDrumKit, isNote: isNote, keyMute: keyMute, soundPageCount: soundPageCount, model: model,
     SAMPLER_MAX_FRAME: samplerTrim.maxFrame, samplerEdit: samplerTrim.get, samplerTone: samplerTone.get, samplerToneBounds: samplerTone.bounds,
-    on: function (fn) { listeners.push(fn); return function () { listeners = listeners.filter(function (f) { return f !== fn; }); }; },
-    connection: connection, connect: midi.connect, listPorts: midi.listPorts, bind: midi.bind, requestAll: requestAll,
+    on: function (fn) { listeners = listeners.concat(fn); return function () { listeners = listeners.filter(function (f) { return f !== fn; }); }; },
+    connect: midi.connect, listPorts: midi.listPorts, bind: midi.bind, requestAll: requestAll,
     refreshBattery: function () {
       if (midi.isDuplex() && !model.busy) req([1, 0x10, 0x02]);
     },
     isConnected: midi.isConnected, isDuplex: midi.isDuplex, stepWindow: stepWindow,
-    panelReadback: function () {
-      const { mode, track, scene, patterns, mutes, solo, octaves, key, scale, selection } = panelReadback;
-      return { mode, track, scene, solo, key, scale, selection: { ...selection },
-        patterns: patterns.slice(), mutes: mutes.slice(), octaves: octaves.slice() };
-    },
+    panelReadback: panelState.snapshot,
     canReadPatternDirectly, ensurePatternContent: ensurePatternContent,
     hasPatternContent: function (track, pattern) {
       const key = track + ':' + pattern;
-      return panelReadback.contents.has(key) && !pending[model.project].has(key);
+      return projectContext.confirmedPatterns.has(key) && !pending[model.project].has(key);
     },
     hasPendingPatternEdits: function (track, pattern, project = model.project) {
       const key = track + ':' + pattern;
       return pending[project].has(key) || rangeDrafts[project].has(key);
     },
-    midiInputPort: midiInputPort, midiOutput: midiOutput,
-    hasCurrentProject: function () { return projectKnown; },
+    connection: connection, midiInputPort: midiInputPort, midiOutput: midiOutput,
+    hasCurrentProject: hasCurrentProject,
     scaleOffsets: function (scale) {
       return SCALE_STEPS[scale].map(function (preset, i) { return scalePads[scale][i] ?? preset; });
     },
@@ -2059,7 +1690,7 @@
       var pr = P();
       return {
         midiConnected: !!midi.isConnected(), deviceName: model.deviceName || undefined, osVersion: model.osVersion, batteryPercent: model.batteryPercent,
-        playing: model.playing, recording: model.recording, sampling: model.sampling, bpm: model.bpm, swing: model.swing, project: model.project,
+        playing: model.playing, transportKnown: model.transportKnown, recording: model.recording, recordPending: model.recordPending, sampling: model.sampling, bpm: model.bpm, swing: model.swing, project: model.project,
         selectedTrack: model.selectedTrack, solo: model.solo, scale: model.scale, key: model.key,
         stepPage: model.stepPage, stepWindow: stepWindow(), panelInputMode: model.panelInputMode, patternCount: model.patternCount, muteMode: model.mode === 3, songMode: model.mode === 2, scene: model.mode === 2 ? model.scene : null, pendingScene: model.pendingScene,
         sceneLoop: model.sceneLoop, songHold: model.songHold, songRepeat: model.songPlayMode == null ? null : model.songPlayMode === 1,
@@ -2098,8 +1729,17 @@
         })
       };
     },
-    play: function (args) { if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再播放'); model.playing = true; resetPlaybackClock(performance.now()); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [1]); return { playing: true }; },
-    stop: function (args) { model.playing = false; model.pendingScene = null; clearPendingPatterns(); watchSongScene(); changed('playing', { src: 'page' }); if (sendOr(args)) param([1, 0x10, 0x20], [0]); return { playing: false }; },
+    play: function (args) {
+      if (model.busy || auditionInProgress) throw new Error('请等同步或试听完成再播放');
+      playbackClock.start();
+      if (sendOr(args)) param([1, 0x10, 0x20], [1]);
+      return { playing: true };
+    },
+    stop: function (args) {
+      playbackClock.stop();
+      if (sendOr(args)) param([1, 0x10, 0x20], [0]);
+      return { playing: false };
+    },
     setBpm: function (args) {
       var online = sendProjectEdit(args);
       var b = clamp(args.bpm, 5, 300);
@@ -2123,7 +1763,7 @@
       changed('selectedTrack', { src: 'page' });
       if (online) {
         param(PANEL_TRACK, [t]);
-        if (midi.isDuplex() && panelReadback.track !== t) req(PANEL_TRACK);
+        if (midi.isDuplex() && panelState.current.track !== t) req(PANEL_TRACK);
         req(trackPageAddress(t));
         if (!model.busy) effects.requests({ scope: 'single', track: t }).forEach(req);
       }
@@ -2146,10 +1786,10 @@
       return { page: page };
     },
     showStepWindow: function ({ track, pattern, page }) {
-      const context = panelReadback;
+      const context = panelState.current;
       return queue(async function () {
         needDuplex();
-        if (context !== panelReadback || !stepWindow() || model.busy) throw new Error('请在真机音序模式中定位');
+        if (context !== panelState.current || !stepWindow() || model.busy) throw new Error('请在真机音序模式中定位');
         if (!Number.isInteger(track) || !TRACKS[track] || !Number.isInteger(pattern) || pattern < 0 || pattern >= 6 ||
             !Number.isInteger(page) || page < 0 || page >= 8) throw new Error('音序范围无效');
         if (!knownLengths[model.project].has(track + ':' + pattern) || page * 16 >= P().len[track][pattern]) {
@@ -2160,9 +1800,9 @@
           await sleep(65);
           if ((await readParam(PANEL_TRACK))[0] !== track) throw new Error('真机未选中目标轨');
         }
-        if (context !== panelReadback || context.mode !== 0) throw new Error('真机位置已改变');
+        if (context !== panelState.current || context.mode !== 0) throw new Error('真机位置已改变');
         if (context.patterns[track] !== pattern) await ST.setPattern({ track, pattern });
-        if (context !== panelReadback || context.mode !== 0 || context.track !== track ||
+        if (context !== panelState.current || context.mode !== 0 || context.track !== track ||
             model.panelInputMode === 'keyboard' || model.sampling) throw new Error('真机位置已改变');
         if (context.page !== page) await ST.setStepPage({ page });
         const confirmed = stepWindow();
@@ -2186,9 +1826,8 @@
     },
     scheduledPattern: function (track) { return clockPatterns.get(track)?.pattern ?? null; },
     canSchedulePattern: function () {
-      return midi.isDuplex() && projectKnown && model.mode === 0 && model.playing && !model.busy &&
-        !model.recording && !model.sampling && !!model.launchQuantize && !!clock.startAt && !!clock.last &&
-        performance.now() - clock.last < 500;
+      return midi.isDuplex() && hasCurrentProject() && model.mode === 0 && model.playing && !model.busy &&
+        !model.recording && !model.sampling && !!model.launchQuantize && playbackClock.hasRecentStartClock();
     },
     schedulePattern: function ({ track, pattern }) {
       if (!TRACKS[track] || !Number.isInteger(track)) throw new Error('请选择轨道');
@@ -2200,8 +1839,7 @@
       if (!ST.canSchedulePattern() || model.patternCount == null) throw new Error('请开启机器的 MIDI 时钟发送，并从头开始播放');
       if (!Number.isInteger(pattern) || pattern < 0 || pattern >= model.patternCount) throw new Error('Pattern 超出当前工程范围');
       if (model.tracks[track].pendingPattern != null) throw new Error('请等待机器上已预约的 Pattern 切换');
-      var span = model.launchQuantize * 6;
-      var tick = (Math.floor(clock.count / span) + 1) * span;
+      var tick = playbackClock.nextLaunchTick(model.launchQuantize);
       clockPatterns.set(track, { project: model.project, original: model.tracks[track].pattern, pattern: pattern, tick: tick });
       changed('pendingPattern', { src: 'page', track: track });
       return { track: track, scheduled: pattern, atStep: tick / 6 };
@@ -2218,15 +1856,7 @@
       var address = [0x30, 0x50 + t, 0x0F];
       param(address, [p]);
       await sleep(65);
-      var actual = await new Promise(function (resolve, reject) {
-        var unsubscribe = ST.on(function (e) {
-          if (e.type !== 'rx' || e.what !== 'pattern' || e.addr[1] !== address[1]) return;
-          clearTimeout(timer); unsubscribe();
-          resolve(e.data[0] % 6);
-        });
-        var timer = setTimeout(function () { unsubscribe(); reject(new Error('机器没有回传当前 Pattern')); }, 1200);
-        req(address);
-      });
+      var actual = (await readParam(address))[0] % 6;
       if (actual !== p) throw new Error(TRACKS[t].name + ' 当前为 Pattern ' + String.fromCharCode(65 + actual) + '，请求的是 ' + String.fromCharCode(65 + p));
       return { track: t, pattern: actual };
     },
@@ -2241,7 +1871,7 @@
       return queue(async function () {
         needDuplex();
         if (count !== 3 && count !== 6) throw new Error('请选择 A–C 或 A–F');
-        if (model.busy || !projectKnown || model.project !== project) throw new Error('请先同步当前工程');
+        if (model.busy || !hasCurrentProject() || model.project !== project) throw new Error('请先同步当前工程');
         var value = count === 6 ? 1 : 0;
         param(PATTERN_SELECT_MODE, [value]);
         await sleep(80);
@@ -2270,7 +1900,7 @@
       if (!isDrum(t)) throw new Error('这条轨使用 ' + trackType(t) + ' 音序');
       var steps = (args.steps || []).map(function (s) { return { step: clamp(s.step, 0, 127), vel: clamp(s.vel == null ? 100 : s.vel, 1, 127) }; });
       const online = sendOr(args);
-      if (online && (!projectKnown || !model.transportKnown)) throw new Error('请先与真机同步工程');
+      if (online && (!hasCurrentProject() || !model.transportKnown)) throw new Error('请先与真机同步工程');
       if (p !== curPat(t)) await ST.setPattern({ track: t, pattern: p, _local: !online });
       if (args.length != null) {
         if (steps.some(s => s.step >= args.length)) throw new Error('鼓格超出 Pattern 长度');
@@ -2326,7 +1956,7 @@
       var track = args.track, key = args.key, project = model.project, value = args.on ? 1 : 0;
       var address = [0x18, drumKitAddress(track, key), 5];
       if (sendProjectEdit(args)) {
-        if (!projectKnown) throw new Error('请先同步当前工程');
+        if (!hasCurrentProject()) throw new Error('请先同步当前工程');
         needDuplex();
         param(address, [value]);
         if ((await readParam(address))[0] !== value) throw new Error('真机未切换琴键静音');
@@ -2339,7 +1969,7 @@
     },
     readDrumKitSound: async function (args) {
       need();
-      if (!projectKnown || model.busy) throw new Error('请等工程同步完成');
+      if (!hasCurrentProject() || model.busy) throw new Error('请等工程同步完成');
       var track = args.track, key = args.key, project = model.project, address = drumKitAddress(track, key);
       if (args.project != null && args.project !== project) throw new Error('工程已切换，请重新读取');
       var values = await Promise.all([readParam([0x18, address, 0]), readParam([0x18, address, 2])]);
@@ -2352,7 +1982,7 @@
     },
     changeDrumKitSound: async function (args) {
       need();
-      if (!projectKnown || model.busy || kitSoundWrite) throw new Error('请等同步完成再换音色');
+      if (!hasCurrentProject() || model.busy || kitSoundWrite) throw new Error('请等同步完成再换音色');
       var track = args.track, key = args.key, project = model.project;
       drumKitAddress(track, key);
       var bank = clamp(args.bank, 0, 47), pg = clamp(args.program, 0, 127);
@@ -2433,7 +2063,7 @@
         stageNotes(t, p, cur); if (args.length) P().len[t][p] = clamp(args.length, 1, 128);
         changed('synth', { src: 'page' }); return Promise.resolve({ offline: true });
       }
-      if (t >= 7 && !pendingCount() && projectKnown && model.transportKnown && curPat(t) === p) {
+      if (t >= 7 && !pendingCount() && hasCurrentProject() && model.transportKnown && curPat(t) === p) {
         await ensurePatternContent(t, p);
         const length = P().len[t][p], type = trackType(t), ranges = window.SeqtrakPatternSteps;
         if ((!args.length || args.length === length) && notes.every(n => n.step < length)) {
@@ -2471,7 +2101,7 @@
       var result = { track: track, pattern: pattern, start: start, length: length };
       if (args.target === 'device') {
         needDuplex();
-        if (!projectKnown || !model.transportKnown) throw new Error('请先与真机同步工程');
+        if (!hasCurrentProject() || !model.transportKnown) throw new Error('请先与真机同步工程');
         if (model.recording || model.recordPending || model.sampling || model.busy) throw new Error('请先结束录音、采样或工程传输');
         if (!ST.hasPatternContent(track, pattern)) await ensurePatternContent(track, pattern);
         if (end > pr.len[track][pattern]) throw new Error('选区超出 Pattern 长度');
@@ -2488,7 +2118,7 @@
         if (draft || stage) result.draft = true;
         else result.offline = true;
         var key = track + ':' + pattern, saved = rangeDrafts[project].get(key);
-        if (stage && midi.isConnected() && (!projectKnown || !midi.isDuplex() || !panelReadback.contents.has(key))) {
+        if (stage && midi.isConnected() && (!hasCurrentProject() || !midi.isDuplex() || !projectContext.confirmedPatterns.has(key))) {
           throw new Error('请先从机器读取这套 Pattern');
         }
         if (end > pr.len[track][pattern]) throw new Error('选区超出 Pattern 长度');
@@ -2513,7 +2143,7 @@
           }
           if (Object.keys(edits).length) {
             rangeDrafts[project].set(key, { type: type, native: !!native, steps: edits });
-            if (!midi.isDuplex()) heldSlots.add(project);
+            if (!midi.isDuplex()) draftWriter.hold(project);
             result.draft = !native;
             result.pendingVerification = !!native;
           } else rangeDrafts[project].delete(key);
@@ -2575,7 +2205,7 @@
       }, async function () {
         if (!stepWrites?.length) return false;
         if ((await readParam([0x30, 0x50 + track, 0x0F]))[0] !== pattern) return false;
-        if (!projectKnown || project !== model.project || curPat(track) !== pattern || model.playing || model.recording || model.recordPending || model.sampling) {
+        if (!hasCurrentProject() || project !== model.project || curPat(track) !== pattern || model.playing || model.recording || model.recordPending || model.sampling) {
           throw new Error('真机位置已改变，请停播后重新选择');
         }
         progress(label, 0.5, '写入鼓格…');
@@ -2605,21 +2235,15 @@
       }).sort((a, b) => a.track - b.track || a.pattern - b.pattern);
       return { project: project, notes: notes, ranges: ranges, patterns: patterns };
     },
-    projectSync: function (section, project = model.project) { return projectSync[section][project]; },
+    projectSync: projectTransport.status,
     pendingRangeWrites: function () { return manualRanges().size; },
     hasRangeConflicts: function () {
       return [...rangeDrafts[model.project].values()].some(draft => Object.values(draft.steps).some(step => step.conflict));
     },
     pendingDrumVerification: nativeCount,
-    verifyingDrumEdits: function () { return nativeRunning; },
-    hasPianoDrafts: function (track, pattern) {
-      var drafts = pianoDrafts[model.project];
-      if (track != null) return drafts.has(track + ':' + pattern) ||
-        ['synth', 'sampler'].includes(rangeDrafts[model.project].get(track + ':' + pattern)?.type);
-      return drafts.size > 0 ||
-        [...rangeDrafts[model.project].values()].some(draft => ['synth', 'sampler'].includes(draft.type));
-    },
-    hasRecoveredDrafts: function () { return pendingCount() > 0 && heldSlots.has(model.project); },
+    verifyingDrumEdits: draftWriter.verifyingDrums,
+    hasPianoDrafts: draftWriter.hasPianoDrafts,
+    hasRecoveredDrafts: function () { return pendingCount() > 0 && draftWriter.isHeld(model.project); },
     copyPattern: function (args) {
       var track = args.track, source = args.source, destination = args.destination, destinationTrack = args.destinationTrack ?? track;
       if (![track, destinationTrack].every(function (t) { return Number.isInteger(t) && TRACKS[t]; }) ||
@@ -2735,16 +2359,7 @@
       }
       return { solo: t };
     },
-    setParam: function (args) {
-      if (auditionInProgress) throw new Error('请等试听完成再改参数');
-      var online = sendProjectEdit(args);
-      var t = clamp(args.track, 0, 10), c = clamp(args.cc, 1, 127), v = clamp(args.value, 0, 127);
-      if (c === 32) throw new Error('CC32 不能单独发送');
-      model.tracks[t].cc[c] = v;
-      changed('cc', { src: 'page', track: t, cc: c });
-      if (online) cc(t, c, v);
-      return { track: t, cc: c, value: v };
-    },
+    setParam: setTrackParameter,
     readTrackParameter: function ({ track, cc: control }) {
       var address = trackParameterAddress(track, control);
       return address ? readTrackParameter(address) : null;
@@ -2778,7 +2393,7 @@
       if (!Number.isInteger(track) || track < 0 || track >= 7 || code < 1) throw new Error('请选择前七轨及其轨型');
       return queue(async function () {
         needDuplex();
-        if (model.project !== project || !projectKnown) throw new Error('请先同步当前工程');
+        if (model.project !== project || !hasCurrentProject()) throw new Error('请先同步当前工程');
         if (model.playing || model.recording || model.recordPending || model.sampling || pendingCount() || nativeCount()) throw new Error('请先停播并同步当前工程');
         if (P().types[track] === args.type) return false;
         var io = projectIO(project, '切换 ' + TRACKS[track].name + ' 轨型', 'sequence');
@@ -2811,9 +2426,9 @@
     readEffect: function (args) {
       return queue(async function () {
         var project = model.project;
-        if (!projectKnown) throw new Error('正在读取真机的工程编号');
+        if (!hasCurrentProject()) throw new Error('正在读取真机的工程编号');
         var result = await effects.get(args);
-        if (!projectKnown || model.project !== project) throw new Error('工程已切换，请重新读取效果');
+        if (!hasCurrentProject() || model.project !== project) throw new Error('工程已切换，请重新读取效果');
         return result;
       });
     },
@@ -2821,7 +2436,7 @@
       var project = model.project;
       return queue(function () {
         function checkProject() {
-          if (!projectKnown || model.project !== project) throw new Error('工程已切换，请重新选择效果');
+          if (!hasCurrentProject() || model.project !== project) throw new Error('工程已切换，请重新选择效果');
           if (model.recording || model.recordPending || model.sampling) throw new Error('结束录音或采样后再换效果');
         }
         checkProject();
@@ -2831,14 +2446,14 @@
     clearEffect: function () {
       var project = model.project;
       return queue(async function () {
-        if (!projectKnown || model.mode !== 0 || model.recording || model.recordPending || model.sampling) {
+        if (!hasCurrentProject() || model.mode !== 0 || model.recording || model.recordPending || model.sampling) {
           throw new Error('请在音序模式下结束录音和采样，再清除效果');
         }
         var position = await readParam([1, 0x10, 0x1E]);
         if (position.length !== 1 || position[0] > 1) throw new Error('未读到 MASTER / SINGLE 开关');
         var target = position[0] === 0 ? { scope: 'master' } : { scope: 'single', track: (await readParam([1, 0x10, 0x27]))[0] };
         var result = await effects.clear(target, function () {
-          if (!projectKnown || model.project !== project || model.mode !== 0 ||
+          if (!hasCurrentProject() || model.project !== project || model.mode !== 0 ||
               model.masterFx !== (target.scope === 'master') || target.track != null && target.track !== model.selectedTrack) {
             throw new Error('效果范围已切换，请重试');
           }
@@ -2860,7 +2475,7 @@
         var project = args.project ?? model.project;
         return queue(async function () {
           needDuplex();
-          if (!projectKnown || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
+          if (!hasCurrentProject() || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
           var address = [1, 0x10, 0x28];
           param(address, [key]);
           await sleep(65);
@@ -2881,7 +2496,7 @@
         return { key: key, muted: on };
       }
       return queue(async function () {
-        if (!projectKnown || model.project !== project) throw new Error('请先同步当前工程');
+        if (!hasCurrentProject() || model.project !== project) throw new Error('请先同步当前工程');
         var current = await readParam(SAMPLER_MUTE);
         if (model.project !== project) throw new Error('工程已经切换');
         if (current.length !== 1) throw new Error('未读取采样静音状态');
@@ -2901,7 +2516,7 @@
       if (isDrumKit(t)) return ST.readDrumKitSound(args);
       var key = t === 10 ? clamp(args.key ?? model.samplerKey, 0, 6) : t;
       if (model.busy) throw new Error('请等工程同步完成');
-      if (!projectKnown) await readParam([1, 0x10, 0x15]);
+      if (!hasCurrentProject()) await readParam([1, 0x10, 0x15]);
       var project = model.project, slots = t === 10 ? model.samplerSounds : null;
       if (args.project != null && args.project !== project) throw new Error('工程已切换，请重新读取');
       var previous = slots ? slots[key] : model.tracks[t].sound, offset = slots ? 0x44 : 0x33;
@@ -2939,7 +2554,7 @@
     readSamplerKey: function ({ key, project = model.project }) {
       return queue(async function () {
         needDuplex();
-        if (!projectKnown || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
+        if (!hasCurrentProject() || model.project !== project || model.busy || model.sampling) throw new Error('请先同步当前工程并结束采样');
         var sound = await ST.readTrackSound({ track: 10, key, project });
         var trim = await samplerTrim.read(key);
         var tone = trim.endFrame > 0 ? await samplerTone.read(key) : null;
@@ -3006,24 +2621,23 @@
       var specified = args?.project != null;
       var proj = specified ? clamp(args.project, 0, 7) : model.project;
       const track = args?.track, pattern = args?.pattern;
-      if (projectKnown && proj === model.project && track >= 7 && track < TRACKS.length && isNote(track) && pattern === curPat(track)) {
+      if (hasCurrentProject() && proj === model.project && track >= 7 && track < TRACKS.length && isNote(track) && pattern === curPat(track)) {
         return ensurePatternContent(track, pattern, true).then(() => ({
           project: proj, drumLoaded: P().drumLoaded, segments: [{ track, pattern, type: trackType(track),
             length: P().len[track][pattern], notes: P().notes[track][pattern] }]
         }));
       }
-      var discard = args?.discardDrafts ? args.drafts?.notes ?? new Map(pending[proj]) : null, targetPanel = panelReadback;
+      var discard = args?.discardDrafts ? args.drafts?.notes ?? new Map(pending[proj]) : null, targetContext = projectContext;
       var discardRanges = args?.discardDrafts || args?.discardRangeConflicts ? args.drafts?.ranges ?? manualRanges(proj) : null;
       return queue(async function () {
-        if (args?.idleOnly && (!midi.isDuplex() || !projectKnown || !model.transportKnown || model.busy || model.playing || model.synthPadHeld ||
-            model.recording || model.recordPending || model.sampling || pendingCount() && !heldSlots.has(proj))) return { deferred: true };
+        if (args?.idleOnly && (!midi.isDuplex() || !hasCurrentProject() || !model.transportKnown || model.busy || model.playing || model.synthPadHeld ||
+            model.recording || model.recordPending || model.sampling || pendingCount() && !draftWriter.isHeld(proj))) return { deferred: true };
         need();
-        if (!specified && (!projectKnown || proj !== model.project)) throw new Error('请重新确认机器上的工程编号');
-        if (args?.idleOnly && midiInputPort() === 'bluetooth' && !await ST.readWifiStatus()) return { wirelessUnavailable: true };
+        if (!specified && (!hasCurrentProject() || proj !== model.project)) throw new Error('请重新确认机器上的工程编号');
         var io = projectIO(proj, '读取工程', args?.idleOnly ? null : 'sequence');
         return io.run(async function () {
           var img = await io.read(0.01, 0.99);
-          if (targetPanel !== panelReadback || (discard || discardRanges) && proj !== model.project) {
+          if (targetContext !== projectContext || (discard || discardRanges) && proj !== model.project) {
             throw new Error(discard || discardRanges ? '工程或连接已切换，已保留未写草稿' : '工程或连接已切换，请重新读取');
           }
           var adopted = [], replacements = [], rangeReplacements = [];
@@ -3052,11 +2666,11 @@
           }
           for (var replacement of replacements) {
             pending[proj].delete(replacement.key);
-            pianoDrafts[proj].delete(replacement.key);
+            draftWriter.forgetPiano(proj, replacement.key);
             model.projects[proj].notes[replacement.track][replacement.pattern] = null;
             adopted.push({ track: replacement.track, pattern: replacement.pattern });
           }
-          if (!pending[proj].size && !rangeDrafts[proj].size) heldSlots.delete(proj);
+          draftWriter.releaseIfClean(proj);
           var segs = cacheImage(proj, img);
           io.report(model.projects[proj].drumLoaded ? '已读取工程音序' : '已读取已知格式的音序');
           changed('synth', { src: 'machine' });
@@ -3081,10 +2695,21 @@
     deleteSamples: function ({ samples, dryRun }) {
       var project = model.project;
       return readLibrary(dryRun ? '检查采样引用' : '删除采样', async function (label) {
-        if (!ST.hasUsbMidi()) throw new Error('请用 USB 连接真机后再清理采样');
+        var route = connection.files();
+        if (route.problem) throw new Error(route.problem);
+        var context = projectContext;
         requireStoppedProject(project);
         await requireIdleContentMode();
-        var results = await transfer.deleteSamples(samples, label, dryRun, function () { requireStoppedProject(project); });
+        var results = await transfer.deleteSamples(samples, label, dryRun, function () {
+          if (context !== projectContext) throw new Error('连接已切换，请重新检查采样');
+          requireStoppedProject(project);
+        }, route.wifi && {
+          sample: number => projectTransport.readWifi(() => route.wifi.sampleIdentity(number)),
+          project: slot => {
+            progress(label, slot / 10, '检查工程 ' + slot + ' 的采样引用');
+            return projectTransport.readWifi(() => route.wifi.readProject(slot));
+          }
+        });
         if (!dryRun) emit('samplesRemoved', { samples: results.filter(function (row) { return row.status === 'deleted' || row.status === 'absent'; }) });
         return { verified: results.every(function (row) { return row.status === 'deleted' || row.status === 'absent'; }), results: results };
       });
@@ -3092,14 +2717,17 @@
     hasUsbMidi: function () {
       return connection.capabilities().midi === 'usb';
     },
-    importSampleWav: function (bytes, name) {
-      var sample = window.SeqtrakWavImport.build(bytes, name);
-      return readLibrary('导入采样', function (label) {
-        if (!ST.hasUsbMidi()) throw new Error('在设备连接里选择 SEQTRAK 的 USB 输入和输出后可导入 WAV');
-        return window.SeqtrakWavImport.upload(sample,
-          function (blocks) { return transfer.writeAsset(blocks, label, 0.01, 0.82); },
-          function (number) { return transfer.backupAsset(number, label, 0.82, 0.99, 4, { reopenIfMissing: true }); });
+    importAssetOverMidi: function (bytes, name, sample) {
+      var codec = sample ? window.SeqtrakWavImport : window.SeqtrakSoundImport;
+      var asset = codec.build(bytes, name);
+      return readLibrary(sample ? '导入采样' : '导入音色', function (label) {
+        return codec.upload(asset,
+          blocks => transfer.writeAsset(blocks, label, 0.01, 0.82),
+          number => transfer.backupAsset(number, label, 0.82, 0.99, sample ? 4 : 3, { reopenIfMissing: sample }));
       });
+    },
+    importSampleWav: function (bytes, name) {
+      return window.SeqtrakFiles.importAsset(new File([bytes], name), true);
     },
     assignImportedSample: function ({ number, waveform, frames, key, project }) {
       return queue(async function () {
@@ -3133,13 +2761,7 @@
       });
     },
     importSoundSyx: function (bytes) {
-      var sound = window.SeqtrakSoundImport.build(bytes);
-      return readLibrary('导入音色', function (label) {
-        if (!ST.hasUsbMidi()) throw new Error('在设备连接里选择 SEQTRAK 的 USB 输入和输出后可导入音色');
-        return window.SeqtrakSoundImport.upload(sound,
-          function (blocks) { return transfer.writeAsset(blocks, label, 0.01, 0.82); },
-          function (number) { return transfer.backupAsset(number, label, 0.82, 0.99, 3); });
-      });
+      return window.SeqtrakFiles.importAsset(new File([bytes], 'sound.syx'), false);
     },
     backupProjects: function (args) {
       return queue(async function () {
@@ -3160,20 +2782,22 @@
       });
     },
     backupProjectOverWifi: function (download) {
-      return readLibrary('Wi-Fi 备份', function () { return withWifiProjectRead(download); });
+      return readLibrary('Wi-Fi 备份', function () { return projectTransport.readWifi(download); });
     },
     transferAssetOverWifi: function (operation, label) {
       return readLibrary(label, function () { return withWifiContent(operation); });
     },
-    configureWifi: function (network, password, confirmConnection) {
-      if (!/^[\x20-\x7e]{1,32}$/.test(network) || !/^[\x20-\x7e]{8,63}$/.test(password)) {
+    configureWifi: function (network, password) {
+      if (!connection.supportsWifiName(network) || !/^[\x20-\x7e]{8,63}$/.test(password)) {
         throw new Error('请使用 2.4 GHz WPA/WPA2 网络。网络名限 32 个英数或半角符号，密码为 8–63 位');
       }
+      var session = midi.session;
       var ssid = Array.from(new TextEncoder().encode(network.padEnd(32, '\0')));
       var key = Array.from(new TextEncoder().encode(password.padEnd(64, '\0')));
-      return readLibrary('连接 Wi-Fi', async function () {
+      return queue(async function () {
         needDuplex();
-        if (ST.hasUsbMidi()) throw new Error('请先选中 SEQTRAK 的蓝牙 MIDI 输入和输出');
+        if (model.busy || model.playing || model.recording || model.recordPending || model.sampling) throw new Error('请在停播且传输完成后连接 Wi-Fi');
+        if (!connection.capabilities().wifiSetup) throw new Error('请先选中 SEQTRAK 的蓝牙 MIDI 输入和输出');
         var settings = [
           [[0, 0x61, 2], [0]],
           [[0, 0x60, 1], [0]],
@@ -3184,7 +2808,7 @@
           [[0, 0x61, 0x30], key]
         ];
         for (var [address, value] of settings) {
-          param(address, value, true);
+          wifiParam(session, address, value);
           await sleep(240);
         }
         key.fill(0);
@@ -3192,8 +2816,12 @@
         if (saved.length !== ssid.length || !saved.every(function (value, index) { return ssid[index] === value; })) {
           throw new Error('真机未保存 Wi-Fi 网络名');
         }
-        await startWifiClient();
-        return withWifiContent(confirmConnection, false);
+        await startWifiClient(session);
+        var address = await readWifiAddress(0);
+        if (address === '' || address === '0.0.0.0') {
+          throw new Error('真机还没从「' + network + '」取得 IP 地址。请核对密码和路由器的 2.4 GHz 设置');
+        }
+        return { network, address, radioOn: true };
       });
     },
     saveTemporaryProject: function ({ project = model.project } = {}) {
@@ -3222,7 +2850,7 @@
           requireStoppedProject(project);
           P().drumLoaded = P().synthLoaded = false;
           P().song = null;
-          panelReadback.contents.clear();
+          projectContext.confirmedPatterns.clear();
           changed('projectRestored', { src: 'machine' });
           cacheImage(project, await io.read(0.44, 0.99, '读回核对'));
           refreshAfterTransfer = true;
@@ -3233,13 +2861,27 @@
       });
     },
     readWifiAddress: readWifiAddress,
+    readWifiConnection: readWifiConnection,
+    reconnectWifi: function () {
+      var session = midi.session;
+      return queue(async function () {
+        needDuplex();
+        if (model.busy || model.playing || model.recording || model.recordPending || model.sampling) throw new Error('请在停播且传输完成后连接 Wi-Fi');
+        if (!connection.capabilities().wifiSetup) throw new Error('请先选中 SEQTRAK 的蓝牙 MIDI 输入和输出');
+        var saved = await readWifiConnection();
+        if (!saved.network) throw new Error('真机还没有保存 Wi-Fi 网络');
+        await startSavedWifiClient(saved.radioOn, session);
+        var address = await readWifiAddress(0);
+        return { network: saved.network, radioOn: true, address: address === '0.0.0.0' ? '' : address };
+      });
+    },
     readWifiStatus: async function () {
-      if ((await readParam([0, 0, 0x16]))[0] !== 1) return null;
-      if ((await readParam([0, 0x60, 0]))[0] !== 0) return null;
-      var address = await readWifiAddress(0);
-      if (!address || address === '0.0.0.0') return null;
-      var name = await readParam([0, 0x61, 0x10]);
-      return { address: address, network: new TextDecoder().decode(Uint8Array.from(name)).split('\0', 1)[0] };
+      if (connection.inspectWifi && window.SeqtrakWifi?.discover) {
+        var state = await connection.inspectWifi();
+        return { ...state, connected: state.reachable };
+      }
+      var {network, address} = await readWifiConnection();
+      return address ? { network: network, address: address } : null;
     },
     restoreArchivedProject: function (args) {
       var project = args.project, source = args.image, label = '恢复工程 ' + (project + 1);
@@ -3295,7 +2937,7 @@
           for (var passes = args.overWifi ? 2 : 1; verified && waveRepairs.length && passes > 0; passes--) {
             if (model.playing || model.recording || model.recordPending || model.sampling) throw new Error('请停播后恢复工程');
             progress(label, 0.82, '恢复未启用元素的波形设置…');
-            var selectedProject = model.project;
+            var selectedProject = model.project, repairSession = midi.session;
             try {
               if (selectedProject !== project) await selectDeviceProject(project);
               for (var repair of waveRepairs) {
@@ -3306,9 +2948,9 @@
                 await sleep(90);
               }
             } finally {
-              if (selectedProject !== project) await selectDeviceProject(selectedProject);
+              if (selectedProject !== project && midi.session === repairSession) await selectDeviceProject(selectedProject);
             }
-            if (args.overWifi) result = await withWifiProjectRead(args.readBackOverWifi);
+            if (args.overWifi) result = await projectTransport.readWifi(args.readBackOverWifi);
             else result = await transfer.backup(project, label, 0.84, 0.99);
             waveRepairs.length = 0;
             verified = expected.matchesRestored(result, passes > 1 ? waveRepairs : undefined);
@@ -3322,7 +2964,7 @@
             var [track, pattern] = key.split(':').map(Number);
             restored.notes[track][pattern] = notes;
             restored.len[track][pattern] = model.projects[project].len[track][pattern];
-            heldSlots.add(project);
+            draftWriter.hold(project);
           }
           model.projects[project] = restored;
           knownLengths[project].clear();
@@ -3357,25 +2999,25 @@
     },
     generateSongScenes: function ({ bars = 16, source } = {}) {
       if (model.busy || model.recording || model.recordPending || model.sampling) throw new Error('请先结束当前操作');
-      if (midi.isConnected() && !projectKnown) throw new Error('请先读取机器工程');
+      if (midi.isConnected() && !hasCurrentProject()) throw new Error('请先读取机器工程');
       return window.SeqtrakArrangementWorkflow.build(P(), source ?? ST.captureSongScene(), bars,
         model.samplerSounds[model.samplerKey] ? model.samplerKey : null);
     },
     readSong: function () {
-      const session = panelReadback;
+      const session = projectContext;
       return queue(async function () {
-        if (session !== panelReadback) throw new Error('工程或连接已切换');
+        if (session !== projectContext) throw new Error('工程或连接已切换');
         need();
-        if (!projectKnown) throw new Error('正在读取机器上的工程编号');
+        if (!hasCurrentProject()) throw new Error('正在读取机器上的工程编号');
         var project = model.project, song = await readSongRows(project);
-        if (session !== panelReadback) throw new Error('工程或连接已切换');
+        if (session !== projectContext) throw new Error('工程或连接已切换');
         P().song = song;
         changed('song', { src: 'machine' });
         return { project: project, song: song };
       });
     },
     writeProjectDraft: function ({ project, patterns, song, dryRun }) {
-      var targetPanel = panelReadback, label = dryRun ? '检查编曲草稿' : '写入编曲草稿';
+      var targetContext = projectContext, label = dryRun ? '检查编曲草稿' : '写入编曲草稿';
       return queue(async function () {
         requireStoppedProject(project);
         var io = projectIO(project, label, song && !patterns.length ? 'arrangement' : 'sequence');
@@ -3384,7 +3026,7 @@
           await requireIdleContentMode();
           var image = await io.read(0.01, 0.43, dryRun ? '正在读取工程' : '写入前读取');
           io.stage('正在合并草稿', 0.43);
-          if (targetPanel !== panelReadback) throw new Error('连接已变化，请重新确认草稿');
+          if (targetContext !== projectContext) throw new Error('连接已变化，请重新确认草稿');
           requireStoppedProject(project);
           var ranges = window.SeqtrakPatternSteps;
           var edited = patterns.map(function ({ track, pattern, steps, notes, length, replace }) {
@@ -3442,7 +3084,7 @@
           var hasChanges = edited.concat(scenes).some(function (row) { return row.changed; });
           var actual = image, warning;
           if (!dryRun && hasChanges) {
-            ({ image: actual, warning } = await io.write(image, 0.43, 0.76, function () { requireStoppedProject(project); }));
+            ({ readback: actual, warning } = await io.write(image, 0.43, 0.76, { beforeWrite: () => requireStoppedProject(project) }));
           }
           var actualSong = song && actual?.readSong();
           var patternReport = edited.map(function ({ track, pattern, after, changed: changedHere, ...row }) {
@@ -3469,7 +3111,7 @@
               'differs' : changedHere ? 'verified' : 'unchanged';
             return { scene: i + 1, status: status };
           });
-          if (!dryRun && actual && targetPanel === panelReadback && project === model.project) {
+          if (!dryRun && actual && targetContext === projectContext && project === model.project) {
             cacheImage(project, actual);
             changed('synth', { src: 'machine' });
           }
@@ -3487,7 +3129,7 @@
       var base = args.base && structuredClone(args.base.map(normalizeScene)), expected = base && JSON.stringify(base);
       return queue(async function () {
         need();
-        if (!projectKnown || proj !== model.project) throw new Error('工程已经切换，请重新读取');
+        if (!hasCurrentProject() || proj !== model.project) throw new Error('工程已经切换，请重新读取');
         if (model.playing || model.recording || model.recordPending) throw new Error('停播后再写入编排');
         if (!Array.isArray(scenes) || scenes.length > 16 || scenes.some(function (row) {
           return !row || !Number.isInteger(row.length) || row.length < 0 || row.length > 255 ||
@@ -3559,14 +3201,16 @@
           if (needsWrite) {
             if (expected && serialized !== expected) throw new Error('真机上的编排已变化，草稿仍在。请先从机器读取');
             image.writeSong(scenes);
-            var result = await io.write(image, 0.32, 0.77, undefined, async function (readProject) {
-              try {
-                const rows = await readSongRows(proj);
-                if (JSON.stringify(rows.map(normalizeScene)) === target) return rows;
-              } catch (_) { io.assertTarget(); } // An unavailable scene reply can still be verified in the project file.
-              return (await readProject()).readSong();
+            var result = await io.write(image, 0.32, 0.77, {
+              async readBack(readProject) {
+                try {
+                  const rows = await readSongRows(proj);
+                  if (JSON.stringify(rows.map(normalizeScene)) === target) return rows;
+                } catch (_) { io.assertTarget(); } // An unavailable scene reply can still be verified in the project file.
+                return (await readProject()).readSong();
+              }
             });
-            readback = result.image;
+            readback = result.readback;
             if (!readback || JSON.stringify(readback.map(normalizeScene)) !== target) {
               var differsAt = readback && scenes.findIndex(function (scene, i) {
                 return JSON.stringify(scene) !== JSON.stringify(readback[i] && normalizeScene(readback[i]));
@@ -3584,7 +3228,7 @@
     playPattern: function ({ project = model.project } = {}) {
       return queue(async function () {
         needDuplex();
-        if (!projectKnown || !model.transportKnown || model.project !== project || model.playing ||
+        if (!hasCurrentProject() || !model.transportKnown || model.project !== project || model.playing ||
             model.recording || model.recordPending || model.sampling || model.busy) {
           throw new Error('请在当前工程停播后开始播放');
         }
@@ -3597,7 +3241,7 @@
       var proj = model.project, scene = args.scene;
       return queue(async function () {
         need();
-        if (!projectKnown || proj !== model.project || args.project != null && args.project !== proj ||
+        if (!hasCurrentProject() || proj !== model.project || args.project != null && args.project !== proj ||
             !P().song?.[scene]) throw new Error('请先读取真机编排');
         if (model.playing || model.recording || model.recordPending) throw new Error('停播后再选择起始段');
         await requireIdleContentMode();
@@ -3682,7 +3326,7 @@
     previewTrackSoundProblem: function (track, project = model.project) {
       if (!connection.capabilities().instrumentMidi) return '连接真机后可试听原音色';
       if (model.playing || model.recording || model.recordPending || model.sampling) return '停播并结束录音或采样后可试听原音色';
-      if (!projectKnown || !model.transportKnown || model.project !== project || model.busy) return '同步当前真机工程后可试听原音色';
+      if (!hasCurrentProject() || !model.transportKnown || model.project !== project || model.busy) return '同步当前真机工程后可试听原音色';
       if (pending[project].size || rangeDrafts[project].size) return '先处理当前工程中待写入的音序草稿';
       if (isDrumKit(track)) return '请用兼容的普通轨道试听原音色';
     },
@@ -3691,7 +3335,7 @@
         var problem = ST.previewTrackSoundProblem(track, project);
         if (problem) throw new Error(problem);
         var sampler = track === 10, channel = sampler ? key ?? model.samplerKey : track;
-        var panel = panelReadback;
+        var context = projectContext;
         var before = await ST.readTrackSound({ project, track, key: channel });
         if (sampler && before.bank * 128 + before.program >= 1480) throw new Error('这个琴键上有机身临时采样。请选一个其他琴键来试听');
         var frames = await readSoundBuffer(track);
@@ -3706,7 +3350,7 @@
           controls.push({ address: SAMPLER_MUTE, before: keyMutes, value: keyMutes & ~(1 << channel) });
         }
         requireStoppedProject(project);
-        if (panel !== panelReadback) throw new Error('真机连接已切换');
+        if (context !== projectContext) throw new Error('真机连接已切换');
         var changedControls = [];
         try {
           await loadTrackPreset(track, channel, bank, program);
@@ -3722,7 +3366,7 @@
           if (opened.some((value, index) => value !== changedControls[index].value)) throw new Error('真机未解除试听轨道的静音');
           await ST.preview({ track, note: sampler ? SAMPLER_NOTES[channel] : DRUM_NOTE, ms: sampler ? 850 : 420 });
         } finally {
-          if (panel !== panelReadback || model.project !== project || !midi.isDuplex()) throw new Error('试听后连接或工程已切换，请核对轨道音色和静音');
+          if (context !== projectContext || model.project !== project || !midi.isDuplex()) throw new Error('试听后连接或工程已切换，请核对轨道音色和静音');
           for (var control of changedControls) param(control.address, [control.before]);
           await loadTrackPreset(track, channel, before.bank, before.program);
           cc(track, 10, pan);
@@ -3743,9 +3387,10 @@
         if (!keys) throw new Error('请在 SAMPLER 或 DrumKit 上选择琴键');
         n = keys[args.key];
       }
+      var session = midi.session;
       ST.noteOn({ track: t, note: n, vel: args.vel });
       await previewWait(args.ms || 180, args.signal);
-      ST.noteOff({ track: t, note: n });
+      if (session === midi.session) ST.noteOff({ track: t, note: n });
       return { note: n };
     },
     setRecording: async function (args) {
@@ -3888,16 +3533,10 @@
       return { key: v };
     },
     identify: function () { need(); tx([0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]); },
-    playbackStep: playbackStep,
-    sceneLength: sceneLength,
-    songPlayback: function () {
-      if (!model.playing || model.mode !== 2) return null;
-      var step = playbackStep(true);
-      var scene = panelReadback.scene ?? null, row = P().song?.[scene] ?? null;
-      return { scene, row, step: row && clock.sceneStart != null && step >= clock.sceneStart ?
-        (step - clock.sceneStart) % sceneLength(row) : -1 };
-    },
-    clockInfo: function () { return { count: clock.count, last: clock.last, startAt: clock.startAt }; },
+    playbackStep: playbackClock.step,
+    sceneLength: playbackClock.sceneLength,
+    songPlayback: playbackClock.songPlayback,
+    clockInfo: playbackClock.info,
     _internals: { ProjImage: window.SeqtrakProjectImage } // for offline tests only
   };
   window.ST = ST;

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   编曲 — 11-track grid, piano-roll popover, step detail, parameter drawer
+   编曲 — 11-track grid, step selection and note popover
    ========================================================================== */
 (function () {
   'use strict';
@@ -17,8 +17,16 @@
   var mirroredScroll = new WeakMap();
   var stepViews = [16, 32, 64, 128];
   var stepWindow = UI.createStepWindow({ grid: grid, scroller: scroller, getView: function () { return view; }, setView: setStepView });
-  var inspectorSlot = $('inspectorSlot'), inspectorPanel = null;
-  var inspectorTabs = Array.from(document.querySelectorAll('[data-inspector]'));
+  var stepDetail = UI.createStepDetail({
+    detail: detail, getSelection: function () { return sel; }, selectionRange: selection,
+    updateSelection: function (fields) { Object.assign(sel, fields); },
+    openStepMenu: openStepMenu, editDrumStep: editDrumStep, editStepNotes: editStepNotes,
+    playSelection: playSelection, removeStep: removeStep, stepLabel: stepLabel
+  });
+  var inspector = UI.createSequenceInspector({
+    visible: sequenceVisible, hasSelection: function () { return !!sel; }, renderDetail: stepDetail.render,
+    onLayout: function () { paintGridEdge(); UI.pianoRoll.render(); }
+  });
   var audition, selectionRead, singlePassEnd;
   UI.sequenceTrackView = function (track, song = ST.songPlayback(), project = ST.project()) {
     var pattern = song ? song.row?.patterns[track] ?? null : M.tracks[track].pattern;
@@ -40,7 +48,7 @@
   var playback = UI.createPlaybackControls({
     visible: sequenceVisible,
     length: function () { return ST.songPlayback() ? 0 : Math.max(...M.tracks.map(function (track, index) { return UI.len(index); })); },
-    patternLoop: function () { return !ST.project().song?.length || !!UI.sequencePlaybackSelection(); },
+    repeatScope: UI.sequenceRepeatScope,
     onRangeChange: clearCells,
     trackMuted: sequenceMuted, onMixChange: paintTrackMutes, cellSelection: selection,
     clearCellSelection: clearCells
@@ -57,41 +65,21 @@
   async function playSelection(target, repeat = playback.loopEnabled) {
     if (audition) return;
     audition = { controller: new AbortController(), tracks: target.tracks };
-    UI.paintHeader();
+    UI.paintPlayback();
     try {
       return await UI.run('previewSequenceRange', { ...target, repeat, signal: audition.controller.signal, onStep: paintPlayhead });
     } finally {
       audition = null;
-      UI.paintHeader();
+      UI.paintPlayback();
     }
   }
   UI.playSequenceSelection = function (selection) { return playSelection(selection, playback.loopEnabled); };
-  UI.playCurrentPatterns = async function () {
-    var result = await UI.run('playPattern');
-    if (result?.playing && !playback.loopEnabled()) {
-      var lengths = M.tracks.map((_, track) => UI.len(track));
-      var audible = lengths.filter((_, track) => !sequenceMuted(track));
-      singlePassEnd = Math.max(...(audible.length ? audible : lengths));
-    }
-    return result;
+  UI.onSequencePatternStarted = function () {
+    if (playback.loopEnabled()) return;
+    var lengths = M.tracks.map((_, track) => UI.len(track));
+    var audible = lengths.filter((_, track) => !sequenceMuted(track));
+    singlePassEnd = Math.max(...(audible.length ? audible : lengths));
   };
-  function setInspector(panel) {
-    if (panel !== 'soundPane') UI.closeLibraryPicker?.();
-    inspectorPanel = panel;
-    inspectorSlot.hidden = !panel;
-    inspectorTabs.forEach(function (tab) {
-      var id = tab.dataset.inspector, active = id === panel;
-      tab.classList.toggle('on', active);
-      tab.setAttribute('aria-pressed', String(active));
-      $(id).hidden = !active;
-    });
-    soundHistory.hidden = panel !== 'soundPane' && panel !== 'drawer';
-    $('inspectorToggle').setAttribute('aria-expanded', String(!!panel));
-    if (panel === 'detail') renderDetail();
-    if (panel === 'soundPane' || panel === 'drawer') renderDrawer();
-    paintGridEdge();
-    UI.pianoRoll.render();
-  }
   function paintGridEdge() {
     scroller.parentElement.classList.toggle('more-right', scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1);
   }
@@ -200,42 +188,6 @@
     ST.flushNow({ overwriteRangeConflicts: conflicts.length > 0, drafts: drafts }).catch(function (error) { UI.error(error.message); });
   };
   var patterns, steps, range, quantize, choose, roll;
-  var effectScope = 'single';
-  var fxScopes = segBtns([['single', '当前轨'], ['master', '整机']], effectScope, function (scope) {
-    effectScope = scope;
-    renderDrawer();
-  });
-  fxScopes.classList.add('fx-scopes');
-  fxScopes.setAttribute('role', 'group');
-  fxScopes.setAttribute('aria-label', '效果范围');
-  var fxPreset = h('button', { id: 'fxPreset', type: 'button', class: 'btn ghost', 'aria-haspopup': 'dialog', 'aria-controls': 'fxPicker' });
-  var fxPresetName = h('span', { class: 'fx-preset-name' });
-  fxPreset.append(h('span', null, '预设模板'), fxPresetName, h('span', { class: 'disclosure-chevron', 'aria-hidden': 'true' }));
-  fxPreset.onclick = function () {
-    UI.openEffectEditor(effectScope === 'master' ? { scope: 'master' } : { scope: 'single', track: UI.sequenceEditTrack() });
-  };
-  $('drawer').querySelector('.drawer-heading').appendChild(fxScopes);
-  $('drawerBody').before(fxPreset);
-  var soundHistory = h('div', { class: 'inspector-history', role: 'group', 'aria-label': '音色和效果历史', hidden: '' });
-  var soundActions = ['undo', 'redo'].map(function (action) {
-    var label = action === 'undo' ? '撤销' : '重做';
-    var control = edit.historyButton(action, label + '音色或效果改动', UI.soundHistory[action], false);
-    soundHistory.append(control);
-    return { control, action, label };
-  });
-  function paintSoundUndo() {
-    soundActions.forEach(function ({ control, action, label }) {
-      var undo = action === 'undo';
-      var change = undo ? UI.soundHistory.undoLabel() : UI.soundHistory.redoLabel();
-      var available = undo ? UI.soundHistory.canUndo() : UI.soundHistory.canRedo();
-      control.disabled = !!M.busy || !available;
-      control.title = change ? label + '：' + change : '暂无可' + label + '的音色或效果改动';
-      control.setAttribute('aria-label', change ? control.title : label + '音色或效果改动');
-    });
-  }
-  $('closeInspector').before(soundHistory);
-  UI.soundHistory.onChange(paintSoundUndo);
-  paintSoundUndo();
   var patternCaption;
   function mountBar() {
     var c1 = h('div', { class: 'rd' });
@@ -266,17 +218,10 @@
     roll.onclick = function () {
       if (UI.pianoRoll.isOpen()) UI.pianoRoll.hide();
       else UI.pianoRoll.show(sel && sel.s, true);
-      renderDetail();
+      stepDetail.render();
     };
     bar.appendChild(roll);
-    var inspector = h('button', { type: 'button', class: 'btn ghost', id: 'inspectorToggle', 'aria-controls': 'seqInspector', 'aria-expanded': String(!!inspectorPanel), title: '显示或收起格子、音色和效果面板' }, '参数面板');
-    inspector.onclick = function () {
-      setInspector(inspectorPanel ? null : sel ? 'detail' : 'soundPane');
-      if (inspectorPanel && $('seqInspector').getBoundingClientRect().top > window.innerHeight - 120) {
-        $('seqInspector').scrollIntoView({ block: 'nearest' });
-      }
-    };
-    bar.appendChild(inspector);
+    bar.appendChild(inspector.toggle);
     quantize = h('div', { class: 'rd' });
     choose = h('select', { id: 'recordQuantize', 'aria-label': '录音量化', title: '录音时把音符对齐到所选节拍' });
     choose.add(new Option('—', ''));
@@ -396,8 +341,7 @@
     UI.draftNotice(ST.hasRangeConflicts() ? '与真机不同，草稿已保留' : n ?
       (ST.hasRecoveredDrafts() ? '工程 ' + (M.project + 1) + ' 有未写草稿' : '待写入') + ' · ' + n + ' 个 Pattern' : '');
     paintHistory();
-    fxPreset.disabled = !ST.isDuplex() || !ST.hasCurrentProject() || !!M.busy;
-    paintSoundUndo();
+    inspector.paintAvailability();
     range.disabled = !!ST.songPlayback() || !!M.busy || M.patternCount == null;
     choose.disabled = !!M.busy;
   }
@@ -639,7 +583,7 @@
       editDrumStep(t, s, 'toggleDrumStep', { on }, on ? '点亮 ' : '移除 ');
     }
     if (sel !== selected) return;
-    if (sel && !inspectorPanel) setInspector('detail');
+    if (sel && !inspector.isOpen()) inspector.open('detail');
     var noteTrack = ST.isNote(t) && !ST.isDrumKit(t);
     var quickNotes = noteTrack && !following && e.altKey;
     if (noteTrack && !e.shiftKey && !quickNotes) UI.pianoRoll.show(s, !UI.pianoRoll.isOpen());
@@ -733,7 +677,7 @@
     if (range?.track !== t || s < range.start || s >= range.start + range.length) selectCell(t, s, false);
     if (!UI.sequenceTrackView(t).loaded && (!await loadSelection(sel, false) || s >= UI.len(t))) return;
     paintEditRange();
-    renderDetail();
+    stepDetail.render();
     schedulePaint();
     range = selection();
     var content = edit.readRange(t, range.pattern, range.start, range.length);
@@ -742,10 +686,10 @@
     edit.openMenu(event, destination, {
       edit: !anchor && function () {
         selectCell(t, s, false);
-        setInspector('detail');
+        inspector.open('detail');
         refreshSelection();
       },
-      motion: range.length > 1 && ST.isDrum(t) && function () { openDrumMotion(range, restoreFocus); },
+      motion: range.length > 1 && ST.isDrum(t) && function () { stepDetail.openDrumMotion(range, restoreFocus); },
       moveEarlier: hasContent(content) && range.start > 0 && function () { moveSteps(-1); },
       moveLater: hasContent(content) && range.start + range.length < UI.len(t) && function () { moveSteps(1); },
       copy: function () { editSteps('copy'); },
@@ -777,7 +721,7 @@
     if (!moved) return;
     skipClick = true;
     setTimeout(function () { skipClick = false; }, 0);
-    if (!inspectorPanel) setInspector('detail');
+    if (!inspector.isOpen()) inspector.open('detail');
     refreshSelection();
     cellEls[sel.t][sel.s]?.focus({ preventScroll: true });
   }, true);
@@ -841,216 +785,6 @@
   }
   document.addEventListener('pointerdown', function (e) { if (pop && !pop.contains(e.target) && !(e.target.closest && e.target.closest('.cell'))) closePop(); });
 
-  /* ---------- step detail ---------- */
-  function fld(label, min, max, step, val, fmt, onchange, labelledBySelector) {
-    var f = h('label', { class: labelledBySelector ? 'fld lock-value' : 'fld' });
-    var i = h('input', { type: 'range', min: min, max: max, step: step, value: val, 'aria-label': label });
-    var readout = h('span', { class: 'fld-value', 'aria-hidden': 'true' });
-    i.oninput = function () {
-      var value = +i.value, formatted = fmt(value);
-      i.setAttribute('aria-valuetext', formatted);
-      readout.textContent = formatted;
-    };
-    i.onchange = function () { onchange(+i.value); };
-    i.oninput();
-    if (!labelledBySelector) f.appendChild(h('span', { class: 'fld-label' }, label));
-    f.append(i, readout);
-    return f;
-  }
-  var lockLabels = { pitchLock: '音高', panLock: '声像', attackLock: '起音', decayLock: '衰减',
-    cutoffLock: '滤波截止', resonanceLock: '共振', reverbLock: '混响发送', delayLock: '延迟发送',
-    eqHighLock: 'EQ 高', eqLowLock: 'EQ 低' };
-  function openDrumMotion({ track, pattern, start, length }, restoreFocus) {
-    if (ST.isConnected() && (!ST.hasPatternContent(track, pattern) || M.playing || M.busy)) {
-      UI.toast('停播并读取工程后可编辑旋钮变化');
-      return;
-    }
-    var dialog = $('drumMotion'), form = dialog.querySelector('form'), project = M.project;
-    var field = $('drumMotionField'), first = $('drumMotionStart'), last = $('drumMotionEnd'), status = $('drumMotionStatus');
-    var before = edit.readRange(track, pattern, start, length);
-    $('drumMotionRange').textContent = ST.TRACKS[track].name + ' · Pattern ' + UI.PAT[pattern] + ' · 第 ' + (start + 1) + '–' + (start + length) + ' 格';
-    field.replaceChildren(...ST.drumLocks.map(function (lock) { return new Option(lockLabels[lock.key], lock.key); }));
-    field.value = sel?.lock || 'cutoffLock';
-    if (!field.value) field.value = 'cutoffLock';
-    field.onchange = function () {
-      var lock = ST.drumLocks.find(function (item) { return item.key === field.value; });
-      var current = Math.max(lock.min, Math.min(lock.max, UI.ccVal(track, lock.code)));
-      first.min = last.min = lock.min; first.max = last.max = lock.max;
-      first.value = before.details[start]?.[lock.key] ?? current;
-      last.value = before.details[start + length - 1]?.[lock.key] ?? current;
-      var count = Object.values(before.details).filter(function (detail) { return detail[lock.key] != null; }).length;
-      status.textContent = count ? '会替换选区内此参数已有的 ' + count + ' 个值。' : '起点和终点之间逐格过渡。';
-    };
-    field.onchange();
-    $('closeDrumMotion').onclick = function () { dialog.close(); };
-    dialog.onclose = restoreFocus;
-    form.onsubmit = async function (event) {
-      event.preventDefault();
-      if (M.project !== project || M.tracks[track].pattern !== pattern) { dialog.close(); return UI.toast('轨道或 Pattern 已变更，请重新选择'); }
-      var from = Number(first.value), to = Number(last.value), after = structuredClone(before);
-      for (var step = 0; step < length; step++) {
-        var detail = after.details[start + step] ??= {};
-        detail[field.value] = Math.round(from + (to - from) * step / (length - 1));
-      }
-      dialog.close();
-      var label = '调整 ' + ST.TRACKS[track].name + ' ' + UI.PAT[pattern] + ' 第 ' +
-        (start + 1) + '–' + (start + length) + ' 格的' + lockLabels[field.value];
-      await edit.patterns.commit(edit.rangeEntry(track, pattern, start, length, before, after, { label }));
-    };
-    dialog.showModal();
-    field.focus();
-  }
-  function renderDrumLocks(t, p, s, stepDetail, hasHit, actions) {
-    var options = hasHit ? ST.drumLocks : ST.drumLocks.filter(function (lock) { return stepDetail[lock.key] != null; });
-    if (!options.length) { detail.appendChild(h('p', { class: 'empty' }, '空格子。')); return; }
-    var lock = options.find(function (entry) { return entry.key === sel.lock; }) ||
-      options.find(function (entry) { return stepDetail[entry.key] != null; }) || options[0];
-    var name = lockLabels[lock.key], value = stepDetail[lock.key];
-    var section = h('div', { class: 'step-locks' });
-    detail.appendChild(section);
-    if (options.length > 1) {
-      var row = h('label', { class: 'lock-choice' }, hasHit ? '参数锁' : '旋钮动作');
-      var choose = h('select', { 'aria-label': '选择参数锁' });
-      options.forEach(function (entry) { choose.add(new Option(lockLabels[entry.key] + (stepDetail[entry.key] == null ? '' : ' ✓'), entry.key)); });
-      choose.value = lock.key;
-      choose.onchange = function () { sel.lock = choose.value; renderDetail(); };
-      row.appendChild(choose); section.appendChild(row);
-    }
-    function display(raw) {
-      var offset = raw - 64;
-      if (lock.key === 'pitchLock') return (offset > 0 ? '+' : '') + offset + ' 半音';
-      if (lock.key === 'eqHighLock' || lock.key === 'eqLowLock') return (offset > 0 ? '+' : '') + offset / 2 + ' dB';
-      return String(raw);
-    }
-    function set(value) { editDrumStep(t, s, 'setDrumStepDetail', { field: lock.key, value: value }, '调整' + name + '锁 · '); }
-    if (value == null) {
-      var add = h('button', { type: 'button', class: 'btn ghost' }, '锁定' + name);
-      add.onclick = function () { set(UI.ccVal(t, lock.code)); };
-      actions.appendChild(add);
-      return;
-    }
-    if (hasHit) section.appendChild(fld(name + '锁', lock.min, lock.max, 1, value, display, set, true));
-    else section.appendChild(h('p', { class: 'empty' }, name + '动作　' + display(value)));
-    var clearStep = h('button', { type: 'button', class: 'btn ghost' }, '清除此锁');
-    clearStep.onclick = function () { editDrumStep(t, s, 'clearDrumLockAt', { field: lock.key }, '清除' + name + '锁 · '); };
-    actions.appendChild(clearStep);
-    var clear = h('button', { type: 'button', class: 'btn ghost' }, '清除本 Pattern 的' + name + '锁');
-    clear.onclick = async function () {
-      var project = M.project, online = ST.isConnected();
-      if (await UI.confirmAction({
-        title: '清除 ' + name + ' 的参数锁和动作？',
-        detail: (online ? '真机' : '网页') + '工程 ' + (project + 1) + ' 的 ' + ST.TRACKS[t].name + ' Pattern ' + UI.PAT[p] +
-          ' 中，所有格子的' + name + '锁和旋钮动作都会清除。鼓点和其他参数保留。',
-        action: '清除' + name + '锁'
-      }) && M.project === project && M.tracks[t].pattern === p && ST.isConnected() === online) {
-        UI.run('clearDrumLocks', { track: t, pattern: p, project: project, field: lock.key });
-      }
-    };
-    actions.appendChild(clear);
-  }
-  function renderDetail() {
-    var control = document.activeElement.closest('#detail :is(input, select)');
-    detail.innerHTML = '';
-    fillDetail();
-    if (ST.songPlayback()) detail.querySelectorAll('input, select, button').forEach(function (item) { item.disabled = true; });
-    if (control) {
-      var label = CSS.escape(control.getAttribute('aria-label'));
-      detail.querySelector('[aria-label="' + label + '"]')?.focus({ preventScroll: true });
-    }
-  }
-  function fillDetail() {
-    if (!sel) {
-      detail.innerHTML = '<p class="empty">选一个格子</p>';
-      return;
-    }
-    var t = sel.t, s = sel.s, nm = ST.TRACKS[t].name, pr = ST.project(), p = sel.p;
-    var heading = h('div', { class: 'step-heading' }), range = selection();
-    var menuButton = h('button', { type: 'button', class: 'step-edit-menu', 'aria-label': '格子编辑操作', 'aria-haspopup': 'menu', title: '格子编辑操作' }, '…');
-    menuButton.onclick = function (event) { openStepMenu(t, s, event, menuButton); };
-    heading.append(h('strong', null, nm),
-      h('span', null, UI.PAT[p] + ' · 第 ' + (range && range.length > 1 ? (range.start + 1) + '–' + (range.start + range.length) : s + 1) + ' 格'),
-      menuButton);
-    detail.appendChild(heading);
-    if (range?.length > 1 || !UI.sequenceTrackView(t).loaded) return;
-    if (ST.isDrumKit(t)) {
-      var sounds = (pr.notes[t][p] || []).filter(function (note) { return note.step === s; });
-      var keys = h('div', { class: 'notes' });
-      ST.DRUMKIT_NOTES.forEach(function (note, index) {
-        var key = index + 1;
-        var active = sounds.some(function (sound) { return sound.note === note; });
-        var focused = M.tracks[t].drumKitKey === index;
-        var button = h('button', { type: 'button', class: 'chip' + (active ? ' on' : '') + (focused ? ' focused-key' : ''), 'aria-label': '琴键 ' + key, 'aria-pressed': String(active) }, key);
-        button.onclick = async function () {
-          if (!await UI.ensurePattern(t, p)) return;
-          var before = edit.readRange(t, p, s, 1);
-          var active = before.notes.some(sound => sound.note === note);
-          if (!M.busy) UI.run('selectDrumKitKey', { track: t, key: index });
-          var notes = active ? before.notes.filter(item => item.note !== note) :
-            before.notes.concat({ step: s, note: note, vel: 100, gate: 120 });
-          var label = (active ? '移除 ' : '加入 ') + stepLabel(t, p, s) + '的琴键 ' + key;
-          edit.patterns.commit(edit.rangeEntry(t, p, s, 1, before, { notes }, { label }));
-        };
-        keys.appendChild(button);
-      });
-      detail.appendChild(keys);
-      return;
-    }
-    var actions = h('div', { class: 'step-actions' });
-    if (ST.isDrum(t)) {
-      var v = pr.drum[t][p][s], stepDetail = pr.drumDetails[t][p][s] || {};
-      if (v == null) {
-        renderDrumLocks(t, p, s, stepDetail, false, actions);
-        if (actions.childElementCount) detail.appendChild(actions);
-        return;
-      }
-      detail.appendChild(fld('力度', 1, 127, 1, v, String, function (nv) {
-        editDrumStep(t, s, 'toggleDrumStep', { on: true, vel: nv }, '调整力度 · ');
-      }));
-      [
-        ['微时序', 'microTiming', -60, 59, function (value) { return value + ' tick'; }],
-        ['子步', 'substep', 0, 4, function (value) { return value ? '第 ' + value + ' 档' : '关'; }],
-        ['触发概率', 'probability', 0, 7, function (value) { return value ? (8 - value) + ' / 8 档' : '最高档'; }]
-      ].forEach(function (field) {
-        detail.appendChild(fld(field[0], field[2], field[3], 1, stepDetail[field[1]] || 0, field[4], function (value) {
-          editDrumStep(t, s, 'setDrumStepDetail', { field: field[1], value: value }, '调整' + field[0] + ' · ');
-        }));
-      });
-      var audition = h('button', { type: 'button', class: 'btn ghost', title: '用真机试听这格的力度和参数锁' }, '试听这格');
-      audition.onclick = async function () {
-        audition.disabled = true;
-        try { await playSelection({ start: s, end: s + 1, tracks: [{ track: t, pattern: p }] }); }
-        finally { audition.disabled = false; }
-      };
-      actions.appendChild(audition);
-      renderDrumLocks(t, p, s, stepDetail, true, actions);
-    } else {
-      var ns = UI.synthNotes(t, p).filter(function (n) { return n.step === s; });
-      if (!ns.length) { detail.appendChild(h('p', { class: 'empty' }, '在卷帘中添加音符。')); return; }
-      var chips = h('div', { class: 'notes' });
-      var selected = ns.length === 1 ? ns[0] : ns.find(function (n) { return sel.note === n.note && sel.tickOffset === (n.tickOffset || 0); });
-      ns.forEach(function (n) {
-        var c = h('button', { class: 'chip' + (selected === n ? ' on' : ''), title: '选择音符' }, ST.noteName(n.note));
-        c.onclick = function () { sel.note = n.note; sel.tickOffset = n.tickOffset || 0; renderDetail(); }; chips.appendChild(c);
-      });
-      detail.appendChild(chips);
-      if (selected) {
-        var upd = function (key, value, caption) {
-          editStepNotes(t, p, s, '调整' + caption + ' · ', function (notes) {
-            var index = notes.findIndex(function (note) {
-              return note.note === selected.note && (note.tickOffset || 0) === (selected.tickOffset || 0);
-            });
-            return notes.map(function (note, i) { return i === index ? { ...note, [key]: value } : note; });
-          });
-        };
-        detail.appendChild(fld('力度', 1, 127, 1, selected.vel, String, function (v) { upd('vel', v, '力度'); }));
-        detail.appendChild(fld('音长', 15, 15360, 15, selected.gate, function (g) { return (g / 120).toFixed(g % 120 ? 2 : 0) + ' 格'; }, function (v) { upd('gate', v, '音长'); }));
-      }
-    }
-    var del = h('button', { type: 'button', class: 'btn ghost step-delete' }, '删除这一格');
-    del.onclick = function () { removeStep(t, s); };
-    actions.appendChild(del);
-    detail.appendChild(actions);
-  }
   $('sequence').addEventListener('keydown', function (e) {
     if (!e.target.closest('#grid .cell,#detail') || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
     if (ST.songPlayback()) {
@@ -1108,264 +842,13 @@
     }
   });
 
-  /* ---------- parameter drawer ---------- */
-  var COMMON = [[7, '音量'], [10, '声像'], [74, '截止'], [71, '共振'], [73, '起音'], [75, '衰减'], [91, '混响'], [94, '延迟'], [20, 'EQ 高', 40, 88], [21, 'EQ 低', 40, 88]];
-  var DRUMP = [[25, '鼓音高', 40, 88]];
-  var SYNP = [[26, 'MONO/POLY', 0, 2], [5, '滑音时间'], [27, '琶音类型'], [28, '琶音门限'], [29, '琶音速度']];
-  var DXP = [[116, 'FM 算法'], [117, '调制量'], [118, '频率'], [119, '反馈']];
-  var drawerFor = '', refreshSound;
-  function soundNumberControls(fields) {
-    var details = h('details', { class: 'sound-numbers' });
-    details.append(h('summary', null, '音色编号'), fields);
-    return details;
-  }
-  function muteKeyButton(track, key) {
-    var button = h('button', { type: 'button', class: 'btn ghost', 'aria-pressed': 'false' }, '静音');
-    button.onclick = function () {
-      UI.run(track === 10 ? 'setSamplerMute' : 'setDrumKitMute', { track: track, key: key, on: !ST.keyMute(track, key) });
-    };
-    return button;
-  }
-
-  function paintKeyMutes(chooser, button, track, key) {
-    chooser.querySelectorAll('button').forEach(function (choice, index) {
-      var on = ST.keyMute(track, index) === true;
-      choice.classList.toggle('kit-muted', on);
-      choice.setAttribute('aria-label', '选琴键 ' + (index + 1) + (on ? '（已静音）' : ''));
-    });
-    paintKeyMute(button, track, key);
-  }
-  function paintKeyMute(button, track, key) {
-    var muted = ST.keyMute(track, key);
-    button.setAttribute('aria-pressed', String(muted === true));
-    button.disabled = !!M.busy || ST.isConnected() && (!ST.isDuplex() || muted == null);
-  }
-
-  function renderDrawer() {
-    var t = UI.sequenceEditTrack();
-    var kit = ST.isDrumKit(t), kind = kit ? 'kit' : ST.isDrum(t) ? 'drum' : 'note';
-    var key = kit ? M.tracks[t].drumKitKey : t === 10 ? M.samplerKey : -1, scope = [M.project, t, kind, key, ST.isConnected()].join(':');
-    if (inspectorPanel === 'soundPane' && $('tab-seq').classList.contains('on') && !$('sequence').hidden) {
-      UI.openLibraryPicker?.(t, key < 0 ? undefined : key);
-    }
-    var master = effectScope === 'master';
-    var effect = ST.isDuplex() && ST.hasCurrentProject()
-      ? ST.currentEffect(master ? { scope: 'master' } : { scope: 'single', track: t }) : null;
-    fxPresetName.textContent = effect ? UI.effectName(effect) : '';
-    Array.from(fxScopes.children).forEach(function (button, i) {
-      var active = master === (i === 1);
-      button.classList.toggle('on', active);
-      button.setAttribute('aria-pressed', String(active));
-    });
-    $('drawerTrack').textContent = master ? 'ALL' : ST.TRACKS[t].name;
-    $('drawerBody').hidden = master;
-    var type = $('trackType');
-    type.hidden = t >= 7 || !ST.isDuplex();
-    type.disabled = !!M.busy || M.playing || M.recording || M.sampling;
-    type.value = ST.project().types[t];
-    type.onchange = async function () {
-      var requested = type.value, slot = M.project + 1;
-      var name = type.selectedOptions[0].text;
-      type.value = ST.project().types[t];
-      if (!await UI.confirmAction({
-        title: '把 ' + ST.TRACKS[t].name + ' 切为' + name + '？',
-        detail: '这会清空真机工程 ' + slot + ' 中这条轨的 6 个 Pattern。Studio 会先下载当前工程的备份，以便恢复。',
-        action: '备份并切换轨型'
-      }) || M.project + 1 !== slot) return;
-      try {
-        await ST.changeTrackType({ project: slot - 1, track: t, type: requested, onBackup: async function (frames) {
-          UI.downloadFile(await window.SeqtrakProjectArchive.encode([{ slot: slot, frames: frames }]));
-        } });
-      } catch (error) { UI.error(error.message); }
-    };
-    var body = $('drawerBody'), soundSettings = $('soundSettings');
-    if (drawerFor === scope) {
-      body.querySelectorAll('.kn[data-cc]').forEach(function (k) { k.setValue(UI.ccVal(t, +k.dataset.cc)); });
-      if (refreshSound) refreshSound();
-      return;
-    }
-    drawerFor = scope; refreshSound = null; body.replaceChildren(); soundSettings.replaceChildren();
-    var list = kit ? COMMON.slice(0, 2) : t === 10 ? COMMON.filter(function (d) { return ![7, 10, 73, 75].includes(d[0]); }) :
-      COMMON.concat(ST.isDrum(t) ? DRUMP : SYNP).concat(t === 9 ? DXP : []);
-    var box = h('div', { class: 'pknobs' });
-    list.forEach(function (d) {
-      var k = UI.knob({ label: d[1], min: d[2] == null ? 0 : d[2], max: d[3] == null ? 127 : d[3], value: UI.ccVal(t, d[0]), size: 48, showVal: true,
-        fmt: d[0] === 26 ? function (v) { return ['MONO', 'POLY', 'CHORD'][v] || v; } : null,
-        onChange: UI.soundHistory.parameter(t, d[0], d[1]) });
-      k.dataset.cc = d[0]; box.appendChild(k);
-    });
-    if (t !== 10) body.appendChild(box);
-    if (kit) {
-      var form = h('div', { class: 'sound kit-sound' });
-      var audition = h('button', { type: 'button', class: 'btn ghost' }, '试听');
-      audition.onclick = function () { ST.preview({ track: t, note: ST.DRUMKIT_NOTES[key] }); };
-      var mute = muteKeyButton(t, key);
-      var bank = h('input', { type: 'number', min: 0, max: 47, 'aria-label': 'Bank' });
-      var program = h('input', { type: 'number', min: 0, max: 127, 'aria-label': 'Program' });
-      var apply = h('button', { type: 'button', class: 'btn ghost' }, '换音色');
-      var retry = h('button', { type: 'button', class: 'btn ghost', hidden: '' }, '读取音色');
-      var fields = h('div', { class: 'row' }), heading = h('div', { class: 'kit-heading' });
-      var attempted = false, busy = false, displayedSound;
-      function readSound() {
-        attempted = busy = true; retry.hidden = true;
-        ST.readDrumKitSound({ track: t, key: key }).then(function () {
-          busy = false; refresh();
-        }, function () { busy = false; retry.hidden = false; refresh(); });
-      }
-      function refresh() {
-        if (!form.isConnected || drawerFor !== scope) return;
-        var sound = ST.project().kitSounds[t][key], connected = ST.isConnected();
-        if (inspectorPanel !== 'soundPane' || !$('tab-seq').classList.contains('on') || $('sequence').hidden) return;
-        paintKeyMute(mute, t, key);
-        if (connected && !sound && !attempted && !M.busy) readSound();
-        if (sound && sound !== displayedSound) {
-          displayedSound = sound;
-          bank.value = sound.bank;
-          program.value = sound.program;
-        }
-        bank.disabled = program.disabled = apply.disabled = !connected || !sound || busy || !!M.busy;
-        audition.disabled = !connected || busy;
-      }
-      retry.onclick = readSound;
-      apply.onclick = function () {
-        busy = true; apply.disabled = true; audition.disabled = true;
-        UI.soundHistory.sound({ track: t, key: key, bank: Number(bank.value), program: Number(program.value) }, true)
-          .catch(function (e) { UI.error(e.message); }).finally(function () { busy = false; refresh(); });
-      };
-      [['Bank', bank], ['Program', program]].forEach(function (field) {
-        var label = h('label', { class: 'sound-field' }, field[0]); label.appendChild(field[1]); fields.appendChild(label);
-      });
-      heading.append(audition, mute);
-      fields.appendChild(apply);
-      form.append(heading, soundNumberControls(fields), retry);
-      soundSettings.appendChild(form); refreshSound = refresh; refresh();
-      return;
-    }
-    var snd = h('div', { class: 'sound' });
-    var retry = h('button', { type: 'button', class: 'btn ghost', hidden: '' }, '读取音色');
-    var sampleMode, auditionSample, playbackRow, sampleMute, sampleEdit, sampleTone, keys, settingMode = false;
-    var saveSound = t < 10 && h('button', { type: 'button', id: 'saveTrackSound', class: 'btn ghost sound-save' }, '另存为真机音色');
-    var saving = false;
-    if (saveSound) saveSound.onclick = async function () {
-      saving = true; updateSound();
-      try {
-        await ST.saveTrackSound({ track: t });
-        UI.success('已另存到真机素材库');
-        await window.SeqtrakLibrary.refresh(true);
-      } catch (error) { UI.error(error.message); }
-      finally { saving = false; updateSound(); }
-    };
-    function currentSound() { return (t === 10 ? M.samplerSounds[key] : M.tracks[t].sound) ?? null; }
-    if (t === 10) {
-      keys = h('div', { class: 'kit-keys seg', 'aria-label': 'SAMPLER 琴键' });
-      for (let index = 0; index < 7; index++) {
-        var button = h('button', { type: 'button', class: key === index ? 'on' : '', 'aria-pressed': String(key === index), 'aria-label': '选琴键 ' + (index + 1) }, index + 1);
-        button.onclick = function () { UI.run('selectSamplerKey', { key: index }); };
-        keys.appendChild(button);
-      }
-      sampleMode = h('select', { 'aria-label': '采样播放方式', title: '触发：点一下播放。按住：松开结束。' });
-      sampleMode.add(new Option('触发', '0'));
-      sampleMode.add(new Option('按住', '1'));
-      sampleMode.onchange = async function () {
-        settingMode = true;
-        updateSound();
-        try { await ST.setSamplerPlaybackMode({ key: key, value: Number(sampleMode.value) }); }
-        catch (error) { UI.error(error.message); }
-        finally { settingMode = false; updateSound(); }
-      };
-      auditionSample = h('button', { type: 'button', class: 'btn ghost' }, '试听');
-      auditionSample.onclick = function () { ST.preview({ track: t, note: ST.SAMPLER_NOTES[key], ms: 1200 }); };
-      sampleMute = muteKeyButton(t, key);
-      playbackRow = h('div', { class: 'sample-playback' });
-      playbackRow.append(sampleMode, auditionSample, sampleMute);
-      sampleEdit = UI.createSamplerEdit(key);
-      sampleTone = UI.createSamplerTone(key);
-      body.append(keys, sampleTone.root, box);
-    }
-    var cur = currentSound() || { bank: '', program: '' };
-    var row = h('div', { class: 'row' });
-    var bi = h('input', { type: 'number', min: 0, max: t === 10 ? 11 : 47, value: cur.bank, 'aria-label': 'Bank', title: t === 10 ? 'Bank 0–3 预置，4–11 用户' : 'Bank 0–31 预置，32–47 用户' });
-    var pi = h('input', { type: 'number', min: 0, max: 127, value: cur.program, 'aria-label': 'Program' });
-    var pendingSound = false, attemptedSound, displayedSound;
-    async function requestSound(write) {
-      if (pendingSound) return;
-      pendingSound = true; attemptedSound = currentSound(); retry.hidden = true;
-      updateSound();
-      try {
-        if (write) {
-          await UI.soundHistory.sound({ track: t, key: key, bank: Number(bi.value), program: Number(pi.value), _local: !ST.isConnected() });
-          if (t !== 10) ST.preview({ track: t, note: ST.isDrum(t) ? 60 : UI.lastNote, ms: 350 });
-        } else await ST.readTrackSound({ track: t, key: key });
-      } catch (error) {
-        retry.hidden = !!currentSound()?.name;
-        displayedSound = undefined;
-        if (write) UI.error(error.message);
-      } finally {
-        pendingSound = false;
-        updateSound();
-      }
-    }
-    function updateSound() {
-      if (!snd.isConnected || drawerFor !== scope || (inspectorPanel !== 'soundPane' && inspectorPanel !== 'drawer') || !$('tab-seq').classList.contains('on') || $('sequence').hidden) return;
-      var sound = currentSound(), connected = ST.isConnected();
-      if (sound?.name != null) attemptedSound = undefined;
-      var unavailable = connected && (!sound || pendingSound || M.busy);
-      if (saveSound) saveSound.disabled = !ST.isDuplex() || !!unavailable || saving || M.playing ||
-        M.recording || M.recordPending || M.sampling || !!ST.pendingWrites();
-      if (sampleMode) {
-        sampleMode.disabled = !ST.isDuplex() || !!unavailable || settingMode || sound?.playbackMode == null;
-        if (!settingMode) sampleMode.value = sound?.playbackMode ?? '';
-        auditionSample.disabled = !connected || !!M.busy;
-        paintKeyMutes(keys, sampleMute, t, key);
-        sampleEdit.paint();
-        sampleTone.paint();
-      }
-      bi.disabled = pi.disabled = !!unavailable;
-      if (sound !== displayedSound) {
-        displayedSound = sound;
-        bi.value = sound?.bank ?? (connected ? '' : 0);
-        pi.value = sound?.program ?? (connected ? '' : 0);
-      }
-      pv.disabled = unavailable || (+bi.value === 0 && +pi.value === 0);
-      nx.disabled = unavailable || (t === 10 ? +bi.value === 11 && +pi.value === 71 : +bi.value === 47 && +pi.value === 127);
-      if (connected && !pendingSound && !M.busy && sound?.name == null && sound !== attemptedSound) requestSound(false);
-    }
-    var pv = h('button', { type: 'button', class: 'btn ghost sound-nav', 'aria-label': '上一个音色' },
-      '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m10 3.5-4.5 4.5 4.5 4.5"/></svg>');
-    var nx = h('button', { type: 'button', class: 'btn ghost sound-nav', 'aria-label': '下一个音色' },
-      '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5-4.5 4.5"/></svg>');
-    function browse(delta) {
-      var number = Number(bi.value) * 128 + Number(pi.value) + delta;
-      bi.value = Math.floor(number / 128); pi.value = number % 128;
-      requestSound(true);
-    }
-    pv.onclick = function () { browse(-1); };
-    nx.onclick = function () { browse(1); };
-    bi.onchange = pi.onchange = function () { requestSound(true); };
-    retry.onclick = function () { requestSound(false); };
-    [['Bank', bi], ['Program', pi]].forEach(function (field) {
-      var label = h('label', { class: 'sound-field' }, field[0]); label.appendChild(field[1]); row.appendChild(label);
-    });
-    row.appendChild(pv); row.appendChild(nx);
-    if (sampleEdit) {
-      var options = h('details', { class: 'sound-numbers' });
-      options.append(h('summary', null, '采样设置'), playbackRow, sampleEdit.root);
-      snd.appendChild(options);
-    }
-    if (saveSound) snd.append(saveSound);
-    snd.append(soundNumberControls(row), retry);
-    soundSettings.appendChild(snd);
-    refreshSound = updateSound; updateSound();
-  }
-
   /* ---------- render / playhead ---------- */
   function sequenceVisible() {
     return seqTab.classList.contains('on') && !sequence.hidden;
   }
   function paintPanels() {
     playback.paint();
-    if (inspectorPanel === 'detail') renderDetail();
-    else if (inspectorPanel) renderDrawer();
+    inspector.paint();
     UI.pianoRoll.render();
   }
   function renderAll() {
@@ -1439,7 +922,7 @@
     });
   }
   ST.on(function (e) {
-    if (e.type === 'ports' && !ST.hasCurrentProject() || e.type === 'change' && (e.what === 'project' || e.what === 'playing')) {
+    if (e.what === 'connection' || e.type === 'change' && (e.what === 'project' || e.what === 'playing')) {
       if (!M.playing || e.what === 'project') singlePassEnd = null;
       if (e.what !== 'playing' || M.playing) stopSequenceAudition();
     }
@@ -1475,9 +958,14 @@
         rangeDrag = null;
         closePop();
       }
-      if (sel && (e.what === 'project' || !selection())) UI.clearSequenceSelection();
+      if (sel) {
+        const lane = UI.sequenceTrackView(sel.t);
+        if (e.what === 'project' ? !e.reconnected : lane.pattern !== sel.p || lane.following !== !!sel.following) {
+          UI.clearSequenceSelection();
+        }
+      }
     }
-    if (e.type === 'ports' || e.type === 'change' && e.what === 'trackType') closePop();
+    if (e.what === 'connection' || e.type === 'change' && e.what === 'trackType') closePop();
     if (!sequenceVisible()) return;
     if (e.type === 'change') {
       if (e.what === 'stepPage') { stepWindow.paint(); return; }
@@ -1491,7 +979,7 @@
         changedTracks.add(e.track);
       } else if (['cc', 'kitSound', 'kitMute', 'samplerMute', 'samplerEdit', 'samplerTone', 'sound', 'effect', 'fxPage',
         'masterFx', 'mixerControl', 'mixerValue'].includes(e.what)) {
-        if (inspectorPanel !== 'drawer' && inspectorPanel !== 'soundPane') return;
+        if (!inspector.isSoundOpen()) return;
       } else needFull = needBar = true;
       schedulePaint();
     }
@@ -1507,9 +995,6 @@
   window.addEventListener('resize', function () {
     if (sequenceVisible()) { UI.pianoRoll.render(); paintGridEdge(); }
   });
-  inspectorTabs.forEach(function (button) {
-    button.onclick = function () { setInspector(button.dataset.inspector); };
-  });
   UI.openSequencePattern = async function (track, pattern) {
     var project = M.project;
     if (M.tracks[track].pattern !== pattern && !await UI.run('setPattern', { track, pattern })) return;
@@ -1524,15 +1009,7 @@
     cell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     cell.focus({ preventScroll: true });
   };
-  UI.openSoundEditor = function () {
-    UI.showTab('seq');
-    UI.showWorkspace('sequence');
-    setInspector('soundPane');
-    inspectorTabs.find(function (tab) { return tab.dataset.inspector === 'soundPane'; }).focus();
-  };
-  UI.repaintSoundEditor = renderDrawer;
-  $('closeInspector').onclick = function () { setInspector(null); $('inspectorToggle').focus({ preventScroll: true }); };
   mountBar();
   renderAll();
-  setInspector(null);
+  inspector.open(null);
 })();

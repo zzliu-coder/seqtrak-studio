@@ -1,7 +1,7 @@
 /* The four Mixer destinations pair a track's MIDI CC with its project-wide control. */
 (function () {
   'use strict';
-  window.createSeqtrakMixer = function (model, write, changed) {
+  window.createSeqtrakMixer = function (model, { writeProject, writeTrack, selectControl, changeValue }) {
     var controls = [
       { label: '声像', index: 'PAN', cc: 10, track: [0x30, 0x50, 1], all: [0x30, 0x40, 0x65], min: 1 },
       { label: '音量', index: 'VOLUME', cc: 7, track: [0x30, 0x50, 0], all: [0x30, 0x40, 0x66], min: 0 },
@@ -20,7 +20,7 @@
       controls: controls,
       get selected() { return selected; },
       select: function (i) {
-        if (i !== selected) { selected = i; changed('mixerControl'); }
+        if (i !== selected) { selected = i; selectControl(); }
       },
       receive: function (address, data) {
         if (data.length !== 1) return false;
@@ -39,11 +39,11 @@
         if (model.busy || model.mode !== 1 || old == null) return;
         var value = Math.max(control.min, Math.min(127, old + delta));
         if (track == null) {
-          write(control.all, [value]);
+          writeProject(control.all, [value]);
           totals[selected] = value;
-          changed('mixerValue', { src: 'page' });
+          changeValue();
         } else {
-          window.ST.setParam({ track: track, cc: control.cc, value: value });
+          writeTrack({ track, cc: control.cc, value });
         }
         return value;
       }

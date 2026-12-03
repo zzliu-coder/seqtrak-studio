@@ -266,7 +266,10 @@
   })();
 
   /* ---------------- tabs ---------------- */
+  var activeTab = 'machine';
+  UI.activeTab = function () { return activeTab; };
   UI.showTab = function (name) {
+    activeTab = name;
     if (name !== 'machine' && shown?.kind === 'hint') closeNotice();
     if (name !== 'seq') UI.draftNotice('');
     document.querySelectorAll('.tabs button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === name); });
@@ -282,67 +285,8 @@
   projSel.onchange = function () { UI.run('switchProject', { project: +projSel.value }); UI.say('按住 ' + UI.K('PROJECT↑') + '，再按方键 ' + UI.K(String(+projSel.value + 1))); };
   $('tBpm').onchange = function () { UI.run('setBpm', { bpm: +$('tBpm').value }); UI.say(UI.K('BPM+') + ' / ' + UI.K('BPM−') + '；按住其中一个再转 ' + UI.K('ALL') + ' 是连续调'); };
   $('tSwing').onchange = function () { UI.run('setSwing', { swing: +$('tSwing').value }); UI.say('按 ' + UI.K('SWING') + '，或按住它转 ' + UI.K('ALL') + '；按住 ' + UI.K('DELETE') + ' 再按 ' + UI.K('SWING') + ' 归零'); };
-  async function playProject(project) {
-    var inEditor = $('tab-seq').classList.contains('on'), inSequence = inEditor && !$('sequence').hidden;
-    var range = inSequence && UI.sequencePlaybackSelection();
-    if (range) return UI.playSequenceSelection(range);
-
-    var target = inEditor && !inSequence ? UI.arrangementPlaybackTarget() : { scene: 0, loop: false };
-    if (!target) return;
-    var song = ST.project().song;
-    if (song == null) {
-      var live = await UI.run('readSong');
-      if (!live || live.project !== project || M.project !== project) return;
-      song = live.song;
-    }
-    if (!song.length) return inSequence ? UI.playCurrentPatterns() : UI.run('playPattern');
-
-    var scene = song[target.scene] ? target.scene : 0;
-    var result = await UI.run('playSong', { scene: scene, loop: target.loop });
-    if (result?.playing && target.range) {
-      UI.toast(target.loop ? '真机循环第 ' + (scene + 1) + ' 段' : '真机从第 ' + (scene + 1) + ' 段开头顺播');
-    }
-    return result;
-  }
-  var startingPlayback = false, webPlaybackProject = null;
-  UI.togglePlay = async function ({ useDeviceMode = false } = {}) {
-    if (UI.isSequenceAuditioning?.()) { UI.stopSequenceAudition(); return; }
-    if (startingPlayback) return;
-    if (M.playing) { await UI.run('stop'); return; }
-    if (!ST.isDuplex() || !ST.hasCurrentProject() || !M.transportKnown) {
-      UI.toast('连接并同步真机后可播放');
-      return;
-    }
-    if (M.busy || M.sampling) return;
-    startingPlayback = true;
-    var project = M.project;
-    try {
-      UI.lessonAudio?.stop();
-      var result = useDeviceMode ? await UI.run('play') : await playProject(project);
-      if (result?.playing && M.project === project && M.playing) {
-        webPlaybackProject = project;
-        if (document.hidden) await UI.run('stop');
-      }
-    } finally { startingPlayback = false; }
-  };
-  document.addEventListener('visibilitychange', function () {
-    if (document.hidden) UI.stopSequenceAudition?.();
-    if (document.hidden && webPlaybackProject === M.project && M.playing && ST.isDuplex()) UI.run('stop');
-  });
-  ST.on(function (event) {
-    if (event.type === 'ports' || event.type === 'change' &&
-        (event.what === 'project' || event.what === 'playing' && !M.playing)) webPlaybackProject = null;
-  });
-  $('tPlay').onclick = UI.togglePlay;
   UI.toggleRecord = function () { return UI.run('setRecording', { on: !M.recording && !M.recordPending }); };
   $('tRecord').onclick = UI.toggleRecord;
-  document.addEventListener('keydown', function (e) {
-    if (!e.defaultPrevented && e.code === 'Space' && !e.altKey && !e.ctrlKey && !e.metaKey &&
-        (e.shiftKey ? !e.target.closest('input,select,textarea,[contenteditable],dialog,[role=menu]') :
-          !/INPUT|SELECT|TEXTAREA|BUTTON|SUMMARY/.test(e.target.tagName))) {
-      e.preventDefault(); UI.togglePlay();
-    }
-  });
   function fillPorts(ps) {
     [['portOut', ps.outputs, ps.outId], ['portIn', ps.inputs, ps.inId]].forEach(function (x) {
       var sel = $(x[0]); sel.innerHTML = '';
@@ -356,7 +300,7 @@
   $('btnConnect').onclick = function () {
     ST.connect().then(function (ps) {
       if (ps.outId && !ps.inId) $('midiConnectionStatus').textContent = '请选择 MIDI 输入端口';
-      else if (!ps.outId) $('midiConnectionStatus').textContent = '未找到 SEQTRAK，请检查 USB-C 和电源';
+      else if (!ps.outId) $('midiConnectionStatus').textContent = '未找到 SEQTRAK，请检查电源和 MIDI 连接';
     }).catch(function (e) { $('midiConnectionStatus').textContent = e.message; });
   };
   function paintRecording() {
@@ -371,12 +315,14 @@
   function paintHeader() {
     var on = ST.isDuplex(), partial = M.midiConnected || M.midiInput;
     var name = on && { usb: 'SEQTRAK · USB', bluetooth: 'SEQTRAK · 蓝牙' }[ST.midiInputPort()];
-    var connection = $('openWireless'), connect = $('btnConnect');
+    if (on && ST.connection.capabilities().midi === 'bluetooth' && ST.connection.wifi?.reachable) name = 'SEQTRAK · 蓝牙 + Wi-Fi';
+    var connection = $('connectDevice'), connect = $('btnConnect');
     $('ledConn').className = 'led' + (on ? ' on' : partial ? ' y' : '');
-    $('connText').textContent = on ? name || M.deviceName : partial ? 'MIDI 未连接完整' : '连接设备';
+    $('connText').textContent = on ? name || M.deviceName : partial ? 'MIDI 未连接完整' : '一键连接';
     var status = on ? '已连接 ' + M.deviceName + (M.osVersion ? ' · OS ' + M.osVersion : '') : M.midiConnected ? '仅有 MIDI 输出' : M.midiInput ? '仅有 MIDI 输入' : ST.hasMidiAPI() ? '未连接' : '请使用支持 Web MIDI 的浏览器，例如 Chrome';
-    connection.title = on || partial ? status : '设备连接';
-    connection.setAttribute('aria-label', $('connText').textContent + (on || partial ? '，设备连接' : ''));
+    connection.title = ST.connection.connectingWifi ? '正在连接 Wi-Fi' : '一键连接';
+    connection.setAttribute('aria-label', on || partial ? '一键连接，' + $('connText').textContent : '一键连接');
+    connection.setAttribute('aria-busy', String(ST.connection.connectingWifi));
     $('midiConnectionStatus').textContent = status;
     var battery = $('deviceBattery');
     battery.hidden = !on || M.batteryPercent == null;
@@ -388,21 +334,9 @@
     if (document.activeElement !== $('tSwing')) $('tSwing').value = M.swing;
     projSel.value = String(M.project);
     paintRecording();
-    var play = $('tPlay'), playing = M.playing || !!UI.isSequenceAuditioning?.();
-    var inSequence = $('tab-seq').classList.contains('on') && !$('sequence').hidden;
-    var selected = !playing && inSequence ? UI.sequencePlaybackSelection?.() : null;
-    var track = selected?.tracks.length === 1 ? ST.TRACKS[selected.tracks[0].track].name + ' ' : '';
-    var label = playing ? '停止播放' : selected ? '试听 ' + track +
-      (selected.end === selected.start + 1 ? '第 ' + selected.end + ' 格' :
-        '第 ' + (selected.start + 1) + '–' + selected.end + ' 格') : '播放';
-    var hint = !playing && !selected && ST.project().song?.length ? '播放编排' : label;
-    play.title = hint + '（空格）';
-    play.setAttribute('aria-label', label);
-    if (play.classList.contains('on') !== playing) {
-      play.classList.toggle('on', playing);
-      play.innerHTML = playing ? '<svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10"/></svg>' : '<svg viewBox="0 0 16 16"><path d="M3 1.5v13l11-6.5z"/></svg>';
-    }
+    UI.paintPlayback?.();
   }
+  window.addEventListener('studio-wifi-state', paintHeader);
   UI.paintHeader = paintHeader;
   window.setInterval(function () {
     if (!document.hidden) ST.refreshBattery();

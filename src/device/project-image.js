@@ -484,5 +484,6 @@
   ProjImage.cutoffValue = cutoffValue;
   ProjImage.drumLocks = drumLocks;
   ProjImage.nativeDrumTiming = NATIVE_DRUM_TIMING;
-  window.SeqtrakProjectImage = ProjImage;
+  if (typeof module === 'object' && module.exports) module.exports = ProjImage;
+  if (typeof window !== 'undefined') window.SeqtrakProjectImage = ProjImage;
 })();

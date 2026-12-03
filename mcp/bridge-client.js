@@ -199,6 +199,7 @@
   var reconnectTimer = null;
   var pushTimer = null;
   var lastStateJson = '';
+  var statePosts = Promise.resolve();
   var warnedMissing = false;
 
   // ─────────── helpers ───────────
@@ -248,21 +249,16 @@
   // ─────────── state ───────────
 
   function pushState(force) {
-    var st = window.ST;
-    if (!connected || !st || typeof st.getState !== 'function') return Promise.resolve();
-    return Promise.resolve()
-      .then(function () { return st.getState({}); })
-      .then(function (s) {
-        var j;
-        try { j = JSON.stringify({ clientId: clientId, ready: !!st.isDuplex?.() && !!st.hasCurrentProject?.(), state: s === undefined ? null : s }); } catch (e) {
-          console.warn('[SeqtrakBridge] ST.getState() result is not JSON-serializable:', e);
-          return;
-        }
-        if (!force && j === lastStateJson) return;
-        lastStateJson = j;
-        return postText('/state', j);
-      })
-      .catch(function (e) { console.warn('[SeqtrakBridge] ST.getState() failed:', e); });
+    statePosts = statePosts.then(async function () {
+      var st = window.ST;
+      if (!connected || !st || typeof st.getState !== 'function') return;
+      var state = await st.getState({});
+      var json = JSON.stringify({ clientId: clientId, ready: !!st.isDuplex?.() && !!st.hasCurrentProject?.(), state: state ?? null });
+      if (!force && json === lastStateJson) return;
+      var response = await postText('/state', json);
+      if (response?.ok) lastStateJson = json;
+    }).catch(function (e) { console.warn('[SeqtrakBridge] State snapshot failed:', e); });
+    return statePosts;
   }
 
   function pushStateSoon(ms) {
@@ -274,7 +270,7 @@
 
   function execute(cmd) {
     var t0 = Date.now();
-    var item = { id: cmd.id, method: cmd.method, args: cmd.args || {}, status: 'running', t: t0, ms: null, error: null };
+    var item = { id: cmd.id, method: cmd.method, args: cmd.args, status: 'running', t: t0, ms: null, error: null };
     history.unshift(item);
     if (history.length > 50) history.length = 50;
     renderOverlay();
@@ -285,7 +281,7 @@
         var st = window.ST;
         if (!st) throw new Error('window.ST is not defined on this page (bridge-client.js needs it).');
         if (cmd.files) {
-          return window.SeqtrakFileActions(cmd.method, cmd.args || {}, {
+          return window.SeqtrakFileActions(cmd.method, cmd.args, {
             read: async function () {
               var response = await fetch(BASE + cmd.files.source, { cache:'no-store' });
               if (!response.ok) throw new Error('The bridge could not read the input file.');
@@ -297,18 +293,12 @@
             }
           });
         }
-        if (cmd.method === 'previewArrangement') return window.UI.previewArrangement(cmd.args || {});
-        var soundHistory = window.UI?.soundHistory, args = cmd.args || {};
-        if (soundHistory) {
-          if (cmd.method === 'setParam') return soundHistory.applyParameter(args);
-          if (cmd.method === 'setEffect') return soundHistory.effect(args);
-          if (cmd.method === 'changeSound' || cmd.method === 'changeDrumKitSound') return soundHistory.sound(args, cmd.method === 'changeDrumKitSound');
-          if (cmd.method === 'replaySoundHistory') return soundHistory.replay(args.action, args);
-          if (cmd.method === 'readSoundHistory') return { project: st.model.project, undo: soundHistory.undoLabel(), redo: soundHistory.redoLabel() };
-        }
+        if (cmd.method === 'previewArrangement') return window.UI.previewArrangement(cmd.args);
+        var command = window.SeqtrakStudioCommands?.[cmd.method];
+        if (command) return command(cmd.args);
         var fn = st[cmd.method];
         if (typeof fn !== 'function') throw new Error('ST.' + cmd.method + '() is not implemented by this page.');
-        return fn.call(st, cmd.args || {});
+        return fn.call(st, cmd.args);
       })
       .then(function (result) {
         item.status = 'ok';
@@ -335,6 +325,7 @@
     if (!cmd || typeof cmd.id !== 'string' || typeof cmd.method !== 'string') return;
     if (seen[cmd.id]) return;            // never run the same command twice
     seen[cmd.id] = true;
+    cmd.args ||= {};
     queue = queue.then(function () { return execute(cmd); }).catch(function (e) {
       console.warn('[SeqtrakBridge] internal error:', e);
     });

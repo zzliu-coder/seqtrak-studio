@@ -2,9 +2,9 @@
 const net = require('node:net');
 const { once } = require('node:events');
 
-global.window = {};
-require('../src/device/project-image.js');
-require('../src/device/project-archive.js');
+global.window ??= {};
+window.SeqtrakProjectImage = require('../src/device/project-image.js');
+window.SeqtrakProjectArchive = require('../src/device/project-archive.js');
 require('../src/device/content-catalog.js');
 require('../src/device/project-transfer.js');
 require('../src/device/sample-waveform.js');
@@ -14,7 +14,7 @@ require('../src/device/sound-import.js');
 async function openWifiSocket(host) {
   for (let attempt = 0; ; attempt++) {
     const socket = net.createConnection({ host, port: 32000 });
-    socket.setTimeout(12000, () => socket.destroy(new Error('无线连接超时')));
+    socket.setTimeout(12000, () => socket.destroy(Object.assign(new Error('无线连接超时'), { code: 'ETIMEDOUT' })));
     try {
       await once(socket, 'connect');
       return socket;
@@ -66,8 +66,15 @@ async function readWifiBackup(host, slot, progress) {
   return window.SeqtrakProjectArchive.encode([{ slot, frames: project.blocks }]);
 }
 
-function readWifiProject(host, slot, progress) {
-  return withWifiTransfer(host, transfer => transfer.backup(slot - 1, 'Wi-Fi', 0, 1), progress);
+async function readWifiProject(host, slot, progress) {
+  try {
+    return await withWifiTransfer(host, transfer => transfer.backup(slot - 1, 'Wi-Fi', 0, 1), progress);
+  } catch (cause) {
+    if (!['ECONNRESET', 'ETIMEDOUT'].includes(cause.code)) throw cause;
+    const error = new Error('Wi-Fi 传输中断，工程 ' + slot + ' 未读完', { cause });
+    error.code = 'SEQTRAK_PROJECT_STREAM_INTERRUPTED';
+    throw error;
+  }
 }
 
 async function writeWifiProject(host, slot, project, previous, allowAssetImport = false) {

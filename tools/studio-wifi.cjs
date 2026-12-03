@@ -8,6 +8,7 @@ const createWifiRoutes = require('./studio-wifi-routes.cjs');
 const createBluetoothRoute = require('./studio-bluetooth.cjs');
 const createWifiScanRoute = require('./studio-wifi-scan.cjs');
 const createFactoryPreviewRoute = require('./studio-factory-previews.cjs');
+const isStudioSource = require('./studio-source.cjs');
 
 const fixedHost = process.argv[2];
 const port = Number(process.argv[3] || 8769);
@@ -38,7 +39,7 @@ http.createServer(async (req, res) => {
   try { name = decodeURIComponent(url.pathname.slice(1)); }
   catch (_) { res.writeHead(404).end(); return; }
   if (!name) name = 'seqtrak-studio.html';
-  if (!/^(seqtrak-studio\.html|src\/(device|ui|styles)\/[\w-]+\.(js|css)|mcp\/(?:bridge-client|file-actions)\.js|docs\/[^/]+\.md)$/.test(name)) {
+  if (!/^(seqtrak-studio\.html|mcp\/(?:bridge-client|file-actions)\.js|docs\/[^/]+\.md)$/.test(name) && !isStudioSource(name)) {
     res.writeHead(404).end();
     return;
   }

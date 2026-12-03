@@ -27,11 +27,11 @@
   }
   if (new URLSearchParams(location.search).has('nomidi') || !ST.hasMidiAPI()) return;
   if (desktopVersion && /\bElectron\//i.test(navigator.userAgent)) {
-    ST.connect().catch(error => UI.error('无法自动连接设备 · ' + error.message));
+    ST.connection.connectDevice().catch(error => UI.error('无法自动连接设备 · ' + error.message));
   } else {
     // A regular browser may still need the user to grant MIDI access from the connection panel.
     navigator.permissions?.query({ name: 'midi', sysex: true }).then(function (permission) {
-      if (permission.state === 'granted') return ST.connect();
+      if (permission.state === 'granted') return ST.connection.connectDevice();
     }).catch(function () {});
   }
 })();

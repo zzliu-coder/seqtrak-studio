@@ -9,7 +9,7 @@
 3. 用 Chrome 打开 [Studio](http://127.0.0.1:8769/)。用 USB 数据线接机器，在 Studio 顶栏连接 MIDI，允许浏览器访问设备。
 4. Windows 的真机连接先用 USB。按 [Yamaha 连接指南](https://manual.yamaha.com/mi/de/seqtrak/en/SEQTRAK_user_guide_En_D0_015.html) 安装 Yamaha Steinberg USB Driver。Windows 真机流程需在目标电脑实测。
 
-这是源码快照。出厂音色名称和分类随源码提供。完整的离线试听片段需要在本机另外准备，仓库里的生成脚本目前适配 macOS 的 Yamaha App。
+桌面版、网页和 MCP 共用此仓库的源码。更新后重启 Studio 即可载入新版本。出厂音色名称和分类随源码提供。完整的离线试听片段需要在本机另外准备，仓库里的生成脚本目前适配 macOS 的 Yamaha App。
 
 ## 安装 macOS 桌面版
 
@@ -26,6 +26,10 @@ zsh desktop/macos/install.zsh "$PWD"
 从这个仓库目录打开 Codex，调用 [seqtrak Skill](.agents/skills/seqtrak/SKILL.md)。它的音色查询脚本和 Studio 共用仓库里的出厂目录，请保留仓库内的目录结构。
 
 需要让 Skill 读写真机时，按 [MCP 安装说明](mcp/README.md) 注册服务，并打开 MCP 启动的 Studio 页面。
+
+## 开发与验证
+
+日常修改和发布都在安装时指定的仓库完成。安装 Playwright 和 Chrome 后，可用 `node --test tools/test-*.cjs` 运行离线测试。测试使用模拟端口，不向乐器写入数据。
 
 ## 与 Yamaha SEQTRAK 的关系
 

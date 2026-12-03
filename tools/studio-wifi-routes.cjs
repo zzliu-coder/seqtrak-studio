@@ -20,8 +20,9 @@ module.exports = function createWifiRoutes({ fixedHost, allowRequest }) {
     const projectRoute = url.pathname.match(/^\/wifi\/(backup|prepare|write|restore)\/([1-8])$/);
     const importKind = url.pathname.match(/^\/wifi\/import-(sound|sample)$/)?.[1];
     const exportRoute = url.pathname.match(/^\/wifi\/export-(sound|sample)\/(\d{1,5})$/);
+    const sampleIdentity = url.pathname.match(/^\/wifi\/sample-identity\/(\d{1,4})$/);
     const isStatus = url.pathname === '/wifi/status';
-    if (!projectRoute && !importKind && !exportRoute && !isStatus) return false;
+    if (!projectRoute && !importKind && !exportRoute && !sampleIdentity && !isStatus) return false;
     if (!allowRequest(req)) { res.writeHead(403).end(); return true; }
 
     res.setHeader('Cache-Control', 'no-store');
@@ -52,6 +53,14 @@ module.exports = function createWifiRoutes({ fixedHost, allowRequest }) {
         });
         socket.destroy();
         res.writeHead(connected ? 204 : 503).end();
+        return true;
+      }
+
+      if (sampleIdentity) {
+        const number = Number(sampleIdentity[1]);
+        if (number < 512 || number > 1479) { res.writeHead(400).end('请选择有效的用户采样编号'); return true; }
+        const frames = await withWifiTransfer(host, transfer => transfer.backupAsset(number, '', 0, 1, 4, { allowEmpty: true }));
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(window.createSeqtrakProjectTransfer.sampleIdentity(frames)));
         return true;
       }
 
@@ -111,11 +120,11 @@ module.exports = function createWifiRoutes({ fixedHost, allowRequest }) {
       res.writeHead(200, { 'Content-Type': file.type, 'Content-Length': data.length }).end(data);
     } catch (error) {
       console.error(error.message);
-      if ((action === 'backup' || action === 'prepare') && error.code === 'SEQTRAK_PROJECT_STREAM_INTERRUPTED') {
+      if ((action === 'backup' || action === 'prepare') && error.code === 'SEQTRAK_PROJECT_STREAM_INTERRUPTED' ||
+          sampleIdentity && ['ECONNRESET', 'ETIMEDOUT'].includes(error.code)) {
         res.setHeader('X-Seqtrak-Retry', 'project-read');
       }
-      res.writeHead(502).end(isWrite || importKind || exportRoute ? error.message :
-        '未读到工程。确认真机和 Mac 在同一 Wi-Fi，再连接 Studio 顶部的 MIDI 后重试。');
+      res.writeHead(502).end(error.message);
     } finally { busy = false; }
     return true;
   };

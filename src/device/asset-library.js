@@ -7,15 +7,14 @@
   var preferences = {}, importedSamples = {};
   try { preferences = JSON.parse(localStorage.getItem(favoriteKey)) || {}; } catch (_) {}
   try { importedSamples = JSON.parse(localStorage.getItem(samplesKey)) || {}; } catch (_) {}
-  var listeners = new Set(), directory = [], loading = null, loadedPort = '', dirty = false;
+  var listeners = new Set(), directory = [], loading = null, loadedSession = null, dirty = false;
   var factory = window.SeqtrakFactorySounds;
   var stopped = function () {
     return M.transportKnown && !M.busy && !M.playing && !M.recording && !M.recordPending && !M.sampling;
   };
-  var port = function () {
-    var ports = ST.listPorts();
-    return ST.isDuplex() ? ports.outId + '/' + ports.inId : '';
-  };
+  function ready() {
+    return ST.isDuplex() && loadedSession != null && ST.connection.session === loadedSession;
+  }
 
   function entry(row, kind, preset) {
     var source = preset ? 'factory' : 'installed';
@@ -53,16 +52,21 @@
   }
   function refresh(force = false) {
     if (loading) return loading;
-    var id = port();
-    if (!id || !stopped() || !force && !dirty && id === loadedPort) return Promise.resolve();
+    if (!ST.isDuplex() || !stopped() || !force && !dirty && ready()) return Promise.resolve();
+    var session = ST.connection.session;
     dirty = false;
-    loading = ST.readContentCatalog().then(function (catalog) {
-      if (port() !== id) return;
+    var request = ST.readContentCatalog().then(function (catalog) {
+      if (session !== ST.connection.session) return;
       directory = merge(catalog);
-      loadedPort = id;
-    }).catch(function (error) { dirty = true; throw error; }).finally(function () { loading = null; changed(); });
+      loadedSession = session;
+    }).catch(function (error) {
+      if (session === ST.connection.session) { dirty = true; throw error; }
+    }).finally(function () {
+      if (request === loading) { loading = null; changed(); }
+    });
+    loading = request;
     changed();
-    return loading;
+    return request;
   }
   function target(track, key) {
     var type = track === 10 ? 'Sampler' : track === 9 ? 'DX' : ST.isDrumKit(track) || ST.isDrum(track) ? 'Drum' : 'Synth';
@@ -76,7 +80,7 @@
     return asset.type === to.type && (asset.kind === 'sound' || asset.number < 1480);
   }
   function usable(asset) {
-    return asset.source === 'factory' || !!port() && port() === loadedPort;
+    return asset.source === 'factory' || ready() && directory.some(row => row.key === asset.key && row.number === asset.number);
   }
   async function apply(asset, to, changeSound) {
     if (!ST.isDuplex() || !M.transportKnown || !ST.hasCurrentProject()) throw new Error('连接机器并完成同步后可应用音色');
@@ -112,8 +116,9 @@
       changed();
       return;
     }
-    if (e.type !== 'ports') return;
-    if (port() && loadedPort && port() !== loadedPort) { loadedPort = ''; directory = stock; }
+    if (e.what !== 'connection') return;
+    loadedSession = null;
+    loading = null;
     changed();
   });
   window.SeqtrakLibrary = {
@@ -126,7 +131,7 @@
       dirty = true;
     },
     loading: function () { return !!loading; },
-    ready: function () { return !!port() && port() === loadedPort; },
+    ready: ready,
     on: function (listener) { listeners.add(listener); },
     toggleFavorite: function (asset) {
       preferences[asset.key] = !favorite(asset);
@@ -137,8 +142,9 @@
   };
   ST.readMediaLibrary = async function ({ kind, query = '', offset = 0, limit = 30 }) {
     if (ST.isDuplex()) await refresh();
-    var matches = search(directory.filter(function (asset) { return !kind || asset.kind === kind; }), query);
-    return { total: matches.length, offset, entries: matches.slice(offset, offset + limit).map(function (asset) {
+    var deviceVerified = ready();
+    var matches = search((deviceVerified ? directory : stock).filter(function (asset) { return !kind || asset.kind === kind; }), query);
+    return { total: matches.length, offset, deviceVerified, entries: matches.slice(offset, offset + limit).map(function (asset) {
       var { kind, number, name, tags, type, category, source, bank, program, uuid } = asset;
       return { kind, number, name, tags, type, category, source, bank, program, uuid, favorite: favorite(asset) };
     }) };

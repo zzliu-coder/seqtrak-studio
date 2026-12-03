@@ -6,16 +6,59 @@
     for (var i = 7; i < block.length - 2; i++) sum += block[i];
     block[block.length - 2] = -sum & 127;
   }
-  window.createSeqtrakProjectTransfer = function (tx, need, progress, { manageContentMode = true, responseTimeout = 4000 } = {}) {
+  function assetNumber(frame) { return frame[9] * 128 + frame[10]; }
+  function sampleIdentity(frames) {
+    var element = frames.find(frame => frame[8] === 8);
+    if (!element) return null;
+    return { uuid: window.SeqtrakContentCatalog.uuid(element.slice(15, 34)),
+      waveform: frames.some(frame => frame[8] === 9) ? window.SeqtrakProjectImage.sampleWaveNumber(element) : null };
+  }
+  async function inspectSamples(samples, readSample, projectAt) {
+    var rows = [], available = [];
+    for (var sample of samples) {
+      var row = { ...sample, status: 'absent' };
+      rows.push(row);
+      var identity = await readSample(sample.number);
+      if (!identity) continue;
+      if (identity.uuid !== sample.uuid) {
+        row.status = 'replaced';
+        continue;
+      }
+      row.status = 'ready';
+      available.push({ row: row, waveform: identity.waveform });
+    }
+    if (!available.length) return rows;
+    for (var slot = 1; slot <= 8; slot++) {
+      var project = await projectAt(slot);
+      var attachments = project.attachments();
+      for (var { row, waveform } of available) {
+        if (project.assetReferenceOffsets(8, row.number).length || attachments.some(function (frame) {
+          return (frame[8] === 8 && assetNumber(frame) === row.number) ||
+            (frame[8] === 9 && assetNumber(frame) === waveform);
+        })) {
+          row.status = 'referenced';
+          (row.projects ??= []).push(slot);
+        }
+      }
+    }
+    return rows;
+  }
+  window.createSeqtrakProjectTransfer = function (tx, need, progress, { manageContentMode = true, responseTimeout = 4000, getSession = () => 0 } = {}) {
     var waiter = null, buffered = null;
     var projectAttachments = [0x07, 0x08, 0x09, 0x0A];
     var imageType = window.SeqtrakProjectImage;
-    var assetNumber = function (frame) { return frame[9] * 128 + frame[10]; };
     function isTemporarySample(frame) {
       var id = assetNumber(frame);
       return frame[8] === 8 && id >= 1480 && id < 1536;
     }
-    function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+    function assertSession(session) {
+      if (session !== getSession()) throw new Error('连接已切换，传输中断');
+    }
+    async function sleep(ms) {
+      var session = getSession();
+      await new Promise(resolve => setTimeout(resolve, ms));
+      assertSession(session);
+    }
     function PX(a) { return [0xF0, 0x43, 0x10, 0x7F, 0x1C, 0x0C].concat(a, [0xF7]); }
     function next(ms, pred) {
       var index = buffered ? buffered.findIndex(pred) : -1;
@@ -63,6 +106,7 @@
     }
     async function withContent(read, isReady) {
       need();
+      var session = getSession();
       buffered = [];
       try {
         if (manageContentMode) {
@@ -77,6 +121,7 @@
         return await read();
       } finally {
         buffered = null;
+        assertSession(session);
         if (manageContentMode) {
           await exitContent();
           if (isReady) await sleep(500);
@@ -105,7 +150,9 @@
         block = await reply;
       }
       if (!block || block[8] !== type || block[9] !== high || block[10] !== low || !validChecksum(block)) {
-        throw new Error('未收到有效的' + item + '备份头');
+        var error = new Error('未收到有效的' + item + '备份头');
+        if (!manageContentMode && type === 2) error.code = 'SEQTRAK_PROJECT_STREAM_INTERRUPTED';
+        throw error;
       }
       if (type !== 2 && block[11] === 0 && block[12] === 0) {
         ack(block);
@@ -171,38 +218,14 @@
         return projects;
       });
     }
-    async function deleteSamples(samples, label, dryRun, requireStopped) {
+    async function deleteSamples(samples, label, dryRun, requireStopped, wireless) {
+      var session = getSession();
+      var checked = wireless && await inspectSamples(samples, wireless.sample, wireless.project);
+      assertSession(session);
+      if (checked && (dryRun || !checked.some(row => row.status === 'ready'))) return checked;
       var results = await withContent(async function () {
-        var rows = [], available = [];
-        for (var sample of samples) {
-          var row = { ...sample, status: 'absent' };
-          rows.push(row);
-          var frames = await readContent(4, sample.number);
-          var element = frames.find(function (frame) { return frame[8] === 8; });
-          if (!element) continue;
-          if (window.SeqtrakContentCatalog.uuid(element.slice(15, 34)) !== sample.uuid) {
-            row.status = 'replaced';
-            continue;
-          }
-          row.status = 'ready';
-          var waveform = frames.some(function (frame) { return frame[8] === 9; }) ? imageType.sampleWaveNumber(element) : null;
-          available.push({ row: row, waveform: waveform });
-        }
-        if (!available.length) return rows;
-        var slot = 0;
-        for await (var project of readProjects(label, 0.05, 0.88)) {
-          slot++;
-          var attachments = project.attachments();
-          for (var { row, waveform } of available) {
-            if (project.assetReferenceOffsets(8, row.number).length || attachments.some(function (frame) {
-              return (frame[8] === 8 && assetNumber(frame) === row.number) ||
-                (frame[8] === 9 && assetNumber(frame) === waveform);
-            })) {
-              row.status = 'referenced';
-              (row.projects ??= []).push(slot);
-            }
-          }
-        }
+        var rows = checked || await inspectSamples(samples,
+          async number => sampleIdentity(await readContent(4, number)), slot => readProject(slot - 1, label, (slot - 1) / 10, slot / 10));
         if (dryRun) return rows;
         var interrupted;
         for (var row of rows.filter(function (item) { return item.status === 'ready'; })) {
@@ -418,8 +441,9 @@
     }
     async function restore(img, label, f0, f1, destination, beforeWrite, { allowAssetImport = false, reuseAssetsFrom, transport } = {}) {
       need();
-      var readAsset = transport ? transport.readAsset : backupAsset;
-      var write = transport ? transport.write : writeBlocks;
+      var session = getSession();
+      var readAsset = (...args) => { assertSession(session); return (transport ? transport.readAsset : backupAsset)(...args); };
+      var write = (...args) => { assertSession(session); return (transport ? transport.write : writeBlocks)(...args); };
       var blocks = img.blocks, reuseReferences = false, verification = null;
       var extended = img.hasExtendedAssets(), element = extended ? null : img.elementReference();
       if (extended || element && allowAssetImport) {
@@ -471,8 +495,7 @@
           throw new Error(waveCount > 1 ? '此备份的多波形布局还无法写回，目标工程未改动' : '此备份的素材布局还无法写回，目标工程未改动');
         }
         if (!reuseReferences && !allowAssetImport) {
-          throw new Error(manageContentMode ? '请先备份并恢复工程，把临时录音存入素材库，再编辑音序' :
-            '此工程需要导入素材，请通过 USB 恢复');
+          throw new Error('请先备份并恢复工程，把临时录音存入素材库，再编辑音序');
         }
       } else if (element) {
         await verifyElement(element, label, f0, readAsset);
@@ -489,6 +512,7 @@
       return verification;
     }
     async function writeBlocks(blocks, label, f0, f1, destination) {
+      var session = getSession();
       if (manageContentMode) await enterContent();
       var n = 0, acknowledged;
       try {
@@ -513,7 +537,7 @@
         await sleep(300);
         return acknowledged;
       } finally {
-        if (manageContentMode) {
+        if (manageContentMode && session === getSession()) {
           await exitContent();
           if (blocks[0][8] === 2 && n === blocks.length) await sleep(1700);
         }
@@ -538,5 +562,6 @@
       }
     };
   };
+  window.createSeqtrakProjectTransfer.sampleIdentity = sampleIdentity;
   window.createSeqtrakProjectTransfer.updateChecksum = updateChecksum;
 })();

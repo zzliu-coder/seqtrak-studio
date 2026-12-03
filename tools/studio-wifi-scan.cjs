@@ -11,7 +11,6 @@ module.exports = function createWifiScanRoute(allowRequest) {
   const source = path.join(__dirname, 'wifi-scan.swift');
   const info = path.join(__dirname, 'wifi-scan-info.plist');
   const executable = path.join(app, 'Contents', 'MacOS', 'WiFi Scan');
-  let building;
   let scanning;
 
   async function appReady() {
@@ -28,8 +27,7 @@ module.exports = function createWifiScanRoute(allowRequest) {
   }
 
   async function scan(ask) {
-    building ??= appReady().catch(error => { building = undefined; throw error; });
-    await building;
+    await appReady();
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'seqtrak-wifi-'));
     const output = path.join(temporary, 'networks.json');
     try {

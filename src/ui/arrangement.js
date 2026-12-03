@@ -528,7 +528,7 @@
       });
       loopButton.title = '从选中的段落单段循环';
       repeatButton = button('循环整曲', ready, function () {
-        UI.run('setSongRepeat', { on: M.songPlayMode !== 1 }).then(paintStatus);
+        UI.toggleSongRepeat().then(paintStatus);
       });
       var steps = h('label', { class: 'scene-quantize' }, '预约步数');
       launch = h('input', { type: 'number', min: 1, max: 128, step: 1, placeholder: '—' });
@@ -625,6 +625,7 @@
     }
   }
   UI.showWorkspace = open;
+  UI.activeWorkspace = function () { return mode; };
   document.addEventListener('pointerdown', function (event) {
     if (playSettings?.open && !playSettings.contains(event.target)) playSettings.open = false;
   });
@@ -665,7 +666,8 @@
       else paintStatus();
       return;
     }
-    if (e.type === 'change' && ['project', 'projectRestored'].includes(e.what)) {
+    if (e.what === 'connection') history.interrupt();
+    if (e.type === 'change' && !e.reconnected && ['project', 'projectRestored'].includes(e.what)) {
       preview = null; loopSelectedScene = undefined; current = 0; arrangementPosition = null; selectClip(null); history.clear();
     }
     if (e.what === 'connection' || e.what === 'project') readingLiveSong = null;
@@ -673,15 +675,12 @@
     if (e.type !== 'change' || mode !== 'arrangement') return;
     if (e.what === 'project' || e.what === 'projectRestored') render();
     else if (e.what === 'connection' || e.what === 'song' && !drafts[M.project]?.rows) render();
-    else if (e.what === 'length' && !e.unchanged || e.what === 'synth' && e.track == null) { songPlayback.clearRange(); render(); }
+    else if (e.what === 'length' && !e.unchanged || e.what === 'synth' && e.track == null) render();
     else if (e.what === 'playing' || e.what === 'recording' || e.what === 'sampling') render();
     else if (['song', 'scene', 'pendingScene', 'sceneLoop', 'songPlayMode', 'songHold', 'playing', 'recording', 'launchQuantize', 'mode'].includes(e.what)) paintStatus();
   });
   UI.arrangementPlaybackTarget = function () {
-    if (preview || drafts[M.project]?.rows) {
-      UI.toast('先读取或应用真机编排后再播放');
-      return null;
-    }
+    if (preview || drafts[M.project]?.rows) return null;
     var range = songPlayback.selection();
     if (!range) return { scene: current, loop: !!loopSelectedScene };
     var scene = sceneAt(range.start);

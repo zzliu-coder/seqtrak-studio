@@ -10,10 +10,13 @@
   let pageGesture;
   function remember(context, label, before, after, read, write, matches = Object.is, parameter) {
     if (context !== generation || matches(before, after)) return;
+    const online = ST.isConnected();
     history.record({ label, before, after, parameter, write: async function (value, expected) {
-      if (context !== generation || M.busy) throw new Error('请等待工程同步后再操作');
+      if (online !== ST.isConnected() || online && (!ST.isDuplex() || !ST.hasCurrentProject())) throw new Error('连接真机并同步工程后可操作');
+      const session = ST.connection.session, activeGeneration = generation;
+      if (M.busy) throw new Error('请等待工程同步后再操作');
       if (!matches(await read(), expected)) throw new Error('真机上的值已变化，请按当前值重新编辑');
-      if (context !== generation) throw new Error('工程已切换，请重新选择');
+      if (activeGeneration !== generation || session !== ST.connection.session) throw new Error('工程或连接已切换，请重新选择');
       await write(value);
     } });
   }
@@ -42,7 +45,15 @@
       () => readParameter(track, cc), value => writeParameter(track, cc, value), Object.is, key);
   }
   ST.on(function (e) {
-    if (e.type === 'ports' || e.type === 'change' && ['project', 'trackType', 'projectRestored'].includes(e.what)) {
+    if (e.what === 'connection') {
+      generation++;
+      history.interrupt();
+      clearTimeout(physicalTimer);
+      physical = pageGesture = null;
+      nativeUndoAt = -Infinity;
+      return;
+    }
+    if (e.type === 'change' && !e.reconnected && ['project', 'trackType', 'projectRestored'].includes(e.what)) {
       generation++;
       clearTimeout(physicalTimer);
       physical = pageGesture = null;
@@ -81,7 +92,7 @@
     clearTimeout(physicalTimer);
     physicalTimer = setTimeout(finishPhysical, 450);
   });
-  UI.soundHistory = {
+  const soundHistory = UI.soundHistory = {
     canUndo: () => !!physical || history.canUndo(),
     canRedo: () => !physical && history.canRedo(),
     undoLabel: () => physical ? '调整 ' + ST.TRACKS[physical.track].name + ' ' + parameterNames[physical.cc] : history.undoLabel(),
@@ -96,15 +107,15 @@
       UI.success((action === 'undo' ? '已撤销 ' : '已重做 ') + label);
       return { applied: true, label };
     },
-    undo: () => UI.soundHistory.replay('undo').catch(error => UI.error(error.message)),
-    redo: () => UI.soundHistory.replay('redo').catch(error => UI.error(error.message)),
+    undo: () => soundHistory.replay('undo').catch(error => UI.error(error.message)),
+    redo: () => soundHistory.replay('redo').catch(error => UI.error(error.message)),
     async applyParameter(args) {
       if (M.busy || history.busy()) throw new Error('请等待正在进行的声音操作');
       finishPhysical(); finishPageGesture();
       const context = generation, { track, cc, value } = args;
       const label = parameterNames[cc];
       const reading = label && ST.readTrackParameter({ track, cc });
-      if (!reading && label && ST.hasUsbMidi() && track < 10 && !ST.isDrumKit(track) && !M.playing) {
+      if (!reading && label && ST.connection.capabilities().instrumentMidi && track < 10 && !ST.isDrumKit(track) && !M.playing) {
         const project = M.project;
         const { before, after, changed } = await ST.setSoundParameterWithHistory({ project, track, cc, value });
         if (changed && generation === context) history.record({
@@ -163,5 +174,15 @@
       remember(context, '更换 ' + target + '效果', before, after, read, write, (a, b) => a.type === b.type && a.template === b.template);
       return after;
     }
+  };
+  // Mutations from the bridge and the editor share this session's sound history.
+  window.SeqtrakStudioCommands = {
+    __proto__: null,
+    changeSound: args => soundHistory.sound(args),
+    changeDrumKitSound: args => soundHistory.sound(args, true),
+    setParam: soundHistory.applyParameter,
+    setEffect: soundHistory.effect,
+    readSoundHistory: () => ({ project: M.project, undo: soundHistory.undoLabel(), redo: soundHistory.redoLabel() }),
+    replaySoundHistory: args => soundHistory.replay(args.action, args)
   };
 })();

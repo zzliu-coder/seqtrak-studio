@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   var ST = window.ST, UI = window.UI, M = ST.model, h = UI.h, $ = UI.$;
-  var library = window.SeqtrakLibrary, audition = window.SeqtrakLibraryAudition, wifi = window.SeqtrakWifi;
+  var library = window.SeqtrakLibrary, audition = window.SeqtrakLibraryAudition, files = window.SeqtrakFiles;
   var pageRoot = $('libraryPage'), pickerRoot = $('libraryPicker');
   var fileInput = $('soundFile'), importing = false, applying = false, playing = '', turn = 0, previousBusy = M.busy;
   var draggedSound, dropTarget;
@@ -352,19 +352,19 @@
         useAsset(asset, to);
       } : null;
       var exportable = asset && (asset.source === 'installed' || asset.kind === 'sample' && asset.fromDevice);
-      download.disabled = !exportable || !ST.isDuplex() || !library.stopped() || !library.usable(asset);
+      download.disabled = !exportable || !!ST.connection.files().problem || !library.stopped() || !library.usable(asset);
       download.title = exportable ? '导出 ' + asset.name : '选择后来添加的素材或真机录音后可导出';
       download.onclick = exportable ? async function () {
         try {
-          if (wifi && !ST.hasUsbMidi()) { UI.downloadFile(await wifi.exportFile(asset)); return; }
-          var frames = await ST[asset.kind === 'sample' ? 'exportElement' : 'exportSound'](asset);
-          UI.downloadFile(window.SeqtrakContentCatalog.assetFile(frames, asset));
+          var result = await files.exportAsset(asset);
+          UI.downloadFile(result.file);
         } catch (error) { UI.error(error.message); }
       } : null;
       var removable = asset?.kind === 'sample' && asset.source === 'installed' && asset.number < 1480 && asset.uuid;
       removeSample.hidden = !removable;
-      removeSample.disabled = applying || !ST.hasUsbMidi() || !library.stopped() || !removable || !library.usable(asset);
-      removeSample.title = ST.hasUsbMidi() ? '检查工程引用后从真机素材库删除' : '连接 USB 后可删除采样';
+      var deleteProblem = ST.connection.files().problem;
+      removeSample.disabled = applying || !!deleteProblem || !library.stopped() || !removable || !library.usable(asset);
+      removeSample.title = deleteProblem || '检查工程引用后从真机素材库删除';
       removeSample.onclick = removable ? async function () {
         if (!await UI.confirmAction({
           title: '删除采样「' + asset.name + '」？',
@@ -526,8 +526,13 @@
         onlyFavorites ? '这里还没有符合条件的收藏' : '没有符合条件的素材';
       var canRead = ST.isDuplex() && library.stopped();
       refresh.disabled = !canRead || library.loading();
-      upload.disabled = !canRead || importing || (!ST.hasUsbMidi() && !wifi);
-      live.textContent = library.loading() && !cards.size ? '正在读取真机素材…' : '';
+      var transferProblem = ST.connection.files().problem;
+      upload.disabled = !canRead || importing || !!transferProblem;
+      upload.title = transferProblem || '导入 WAV 或 SYX 到真机';
+      var status = library.loading() && !cards.size ? '正在读取真机素材…' : '';
+      var reason = cards.values().next().value?.problem;
+      if (reason && Array.from(cards.values()).every(card => card.problem === reason)) status = reason;
+      if (live.textContent !== status) live.textContent = status;
     }
 
     function updateDevice() {
@@ -586,7 +591,7 @@
       if (!library.loading()) paintDevice();
       return;
     }
-    if (event.type === 'ports') {
+    if (event.what === 'connection') {
       finishSoundDrag();
       if (visible) requestCatalog(false);
       paintDevice();
@@ -595,7 +600,7 @@
         ['playing', 'recording', 'sampling', 'sound', 'kitSound', 'selectedTrack', 'trackType', 'project', 'samplerKey', 'drumKitKey'].includes(event.what)) {
       if (event.what === 'project' || event.what === 'trackType') finishSoundDrag();
       if (pickerOpen() && ['project', 'trackType', 'selectedTrack', 'samplerKey', 'drumKitKey'].includes(event.what)) UI.repaintSoundEditor();
-      if (visible && ['playing', 'recording', 'sampling'].includes(event.what)) requestCatalog(false);
+      if (visible && ['project', 'playing', 'recording', 'sampling'].includes(event.what)) requestCatalog(false);
       paintDevice();
     }
   });
@@ -609,10 +614,7 @@
     try {
       var wav = /\.wav$/i.test(file.name);
       if (!wav && !/\.syx$/i.test(file.name)) throw new Error('请选择 WAV 或 SYX 文件');
-      var result = ST.hasUsbMidi() ?
-        await ST[wav ? 'importSampleWav' : 'importSoundSyx'](new Uint8Array(await file.arrayBuffer()), file.name) :
-        await wifi.importFile(file, wav);
-      library.invalidate(wav ? result : undefined);
+      var result = await files.importAsset(file, wav);
       await requestCatalog(true);
       UI.success((wav ? '采样 ' : '音色 ') + result.number + ' 已导入');
     } catch (error) { UI.error(error.message); }

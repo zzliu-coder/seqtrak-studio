@@ -179,6 +179,7 @@
         changed();
         return true;
       },
+      interrupt: function () { generation++; },
       clear: function () { past.length = future.length = 0; generation++; changed(); }
     };
   }
@@ -202,7 +203,8 @@
 
   const patterns = history();
   ST.on(function (event) {
-    if (event.type === 'ports' || event.type === 'change' && (event.what === 'project' || event.what === 'trackType' || event.what === 'projectRestored')) patterns.clear();
+    if (event.what === 'connection') patterns.interrupt();
+    if (event.type === 'change' && (event.what === 'project' && !event.reconnected || event.what === 'trackType' || event.what === 'projectRestored')) patterns.clear();
   });
 
   function readRange(track, pattern, start, length) {

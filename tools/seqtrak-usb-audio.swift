@@ -46,8 +46,9 @@ if arguments.count == 2 && arguments[1] == "--check" {
     print("SEQTRAK USB audio available")
     exit(0)
 }
-guard arguments.count == 3, let seconds = Double(arguments[2]), (1...600).contains(seconds) else {
-    fputs("Usage: swift seqtrak-usb-audio.swift output.wav seconds (1–600)\n", stderr)
+let singleHit = arguments.count == 4 && arguments[3] == "--single-hit"
+guard arguments.count == 3 || singleHit, let seconds = Double(arguments[2]), (1...600).contains(seconds) else {
+    fputs("Usage: swift seqtrak-usb-audio.swift output.wav seconds (1–600) [--single-hit]\n", stderr)
     exit(2)
 }
 
@@ -64,6 +65,8 @@ require(AudioFileCreateWithURL(output as CFURL, kAudioFileWAVEType, &format, [],
 
 final class Capture {
     let file: AudioFileID
+    let lock = NSLock()
+    let firstBuffer = DispatchSemaphore(value: 0)
     var bytes: Int64 = 0
     var peak: Int32 = 0
     var status: OSStatus = noErr
@@ -74,14 +77,18 @@ var audioQueue: AudioQueueRef?
 require(AudioQueueNewInput(&format, { context, queue, buffer, _, _, _ in
     let capture = Unmanaged<Capture>.fromOpaque(context!).takeUnretainedValue()
     var count = buffer.pointee.mAudioDataByteSize
+    capture.lock.lock()
     if count > 0 && capture.status == noErr {
+        let first = capture.bytes == 0
         let pcm = buffer.pointee.mAudioData.assumingMemoryBound(to: Int16.self)
         for index in 0..<(Int(count) / 2) {
             capture.peak = max(capture.peak, abs(Int32(pcm[index])))
         }
         capture.status = AudioFileWriteBytes(capture.file, false, capture.bytes, &count, buffer.pointee.mAudioData)
         capture.bytes += Int64(count)
+        if first && count > 0 { capture.firstBuffer.signal() }
     }
+    capture.lock.unlock()
     AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
 }, Unmanaged.passUnretained(capture).toOpaque(), nil, nil, 0, &audioQueue), "Open audio input")
 let queue = audioQueue!
@@ -95,8 +102,30 @@ for _ in 0..<3 {
     require(AudioQueueEnqueueBuffer(queue, buffer!, 0, nil), "Queue audio buffer")
 }
 require(AudioQueueStart(queue, nil), "Start recording")
+var preRollFrames: Int64 = 0
+var preRollPeak: Int32 = 0
+if singleHit && capture.firstBuffer.wait(timeout: .now() + 5) == .timedOut {
+    fputs("No input frames arrived from SEQTRAK USB. Check the cable and macOS audio permission.\n", stderr)
+    exit(1)
+}
 print("READY")
 fflush(stdout)
+if singleHit {
+    guard readLine() == "ARM" else { exit(1) }
+    capture.lock.lock()
+    preRollFrames = capture.bytes / 4
+    preRollPeak = capture.peak
+    let prerollStatus = capture.status
+    capture.lock.unlock()
+    require(prerollStatus, "Write preroll")
+    guard preRollPeak <= 64 else {
+        fputs("The SEQTRAK USB mix is already audible. Silence other instruments, inputs and effect tails.\n", stderr)
+        exit(1)
+    }
+    print("ARMED")
+    fflush(stdout)
+    guard readLine() == "HIT" else { exit(1) }
+}
 Thread.sleep(forTimeInterval: seconds)
 require(AudioQueueStop(queue, true), "Stop recording")
 require(AudioQueueDispose(queue, true), "Close audio input")
@@ -107,4 +136,4 @@ guard capture.bytes > 0 else {
     exit(1)
 }
 let frames = capture.bytes / 4
-print("{\"frames\":\(frames),\"sample_rate\":44100,\"channels\":2,\"peak\":\(capture.peak)}")
+print("{\"frames\":\(frames),\"sample_rate\":44100,\"channels\":2,\"peak\":\(capture.peak),\"preroll_frames\":\(preRollFrames),\"preroll_peak\":\(preRollPeak)}")

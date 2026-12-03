@@ -14,9 +14,10 @@
 <header class="top">
   <div class="brand"><b>SEQTRAK</b><span>STUDIO</span></div>
   <div class="conn">
-    <button class="btn ghost" id="openWireless" type="button" aria-haspopup="dialog" aria-controls="wirelessConnection">
-      <span class="led" id="ledConn" aria-hidden="true"></span><span id="connText">连接设备</span><span class="disclosure-chevron" aria-hidden="true"></span>
-    </button>
+    <div class="connection-switch">
+      <button id="connectDevice" type="button" title="一键连接"><span class="led" id="ledConn" aria-hidden="true"></span><span id="connText">连接设备</span></button>
+      <button id="openWireless" type="button" aria-label="连接详情" title="连接详情" aria-haspopup="dialog" aria-controls="wirelessConnection"><span class="disclosure-chevron" aria-hidden="true"></span></button>
+    </div>
     <button id="openDeviceSettings" class="device-settings-open" type="button" aria-haspopup="dialog" title="设备设置" aria-label="设备设置" hidden><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 5h8m4 0h2M3 10h2m4 0h8M3 15h6m4 0h4"/><circle cx="13" cy="5" r="2"/><circle cx="7" cy="10" r="2"/><circle cx="11" cy="15" r="2"/></svg></button>
     <span class="device-battery" id="deviceBattery" hidden></span>
   </div>
@@ -41,22 +42,29 @@
     </div>
   </section>
   <div class="wireless-row" id="wirelessBluetoothRow" hidden><div><strong>蓝牙 MIDI</strong><p id="wirelessBluetoothStatus" role="status"></p></div><button class="btn ghost" id="pairBluetooth" type="button">配对</button></div>
-  <div class="wireless-row" id="wirelessWifiRow" hidden><strong>Wi-Fi</strong><button class="btn ghost" id="wirelessWifi" type="button">配置</button></div>
+  <div class="wireless-row" id="wirelessWifiRow" hidden>
+    <div><strong>Wi-Fi</strong><p id="wirelessWifiStatus" role="status"></p></div>
+    <div class="wireless-wifi-actions">
+      <button class="btn ghost" id="wirelessWifiSetup" type="button" hidden>更换网络</button>
+      <button class="btn ghost" id="wirelessWifi" type="button">配置</button>
+    </div>
+  </div>
 </dialog>
 <dialog class="project-restore" id="wifiSetupDialog" aria-labelledby="wifiSetupTitle">
   <form id="wifiSetupForm" autocomplete="off">
     <h2 id="wifiSetupTitle">连接 Wi-Fi</h2>
-    <p id="wifiSetupStatus" class="wifi-status" role="status"></p>
+    <fieldset class="wifi-networks" id="wifiNearbyRow" hidden><legend>2.4 GHz 网络</legend><div id="wifiNearbyNetwork"></div></fieldset>
     <div class="restore-slots wifi-setup-fields">
-      <label id="wifiNearbyRow" hidden>2.4 GHz 网络<select id="wifiNearbyNetwork"></select></label>
       <label id="wifiSetupNameRow">网络名<input id="wifiSetupName" type="text" maxlength="32" required></label>
-      <label>密码<input id="wifiSetupKey" type="password" maxlength="63" minlength="8" required></label>
+      <label id="wifiPasswordRow">密码<input id="wifiSetupKey" type="password" placeholder="输入或直接粘贴" autocomplete="new-password" maxlength="63" minlength="8" required></label>
+      <button id="wifiChangeKey" class="machine-tool" type="button" hidden>修改密码</button>
     </div>
+    <p id="wifiSetupStatus" class="wifi-status" role="status"></p>
     <p id="wifiScanStatus" class="wifi-status" role="status"></p>
     <div class="restore-actions">
       <button class="btn ghost wifi-rescan" id="wifiRescan" type="button" hidden>扫描</button>
       <button class="btn ghost" id="wifiSetupClose" type="button">返回</button>
-      <button class="btn acc" id="wifiSetupSubmit" type="submit">保存并连接</button>
+      <button class="btn acc" id="wifiSetupSubmit" type="submit">连接</button>
     </div>
   </form>
 </dialog>
@@ -147,6 +155,7 @@
 <main>
   <section class="tab" id="tab-machine" aria-label="机器视图">
     <div class="machine-view-controls">
+      <span id="panelKeysPending" class="panel-keys-pending" hidden title="尚未收到这个工程的琴轨选择。收到后会自动跟随真机。">琴键暂按 SYNTH 1 显示</span>
       <div class="seg" role="group" aria-label="面板显示">
         <button type="button" data-panel-mode="live" class="on" aria-pressed="true">真机</button>
         <button type="button" data-panel-mode="lesson" aria-pressed="false">教学图</button>
@@ -176,8 +185,7 @@
       </dialog>
       <div class="machine-toolbar" role="group" aria-label="机器工具">
         <div class="machine-utilities">
-          <button class="machine-tool machine-export" id="backupProjects" type="button" title="把机器上的 8 个工程下载到电脑" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.75m-3-3 3 3 3-3M3 11.5v2h10v-2"/></svg>导出 8 个工程</button>
-          <button class="machine-tool" id="wifiBackup" type="button" aria-haspopup="dialog" title="选一个工程，通过 Wi-Fi 下载备份" hidden>Wi-Fi 备份</button>
+          <button class="machine-tool machine-export" id="backupProjects" type="button" aria-haspopup="dialog" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.75m-3-3 3 3 3-3M3 11.5v2h10v-2"/></svg>备份工程</button>
           <button class="machine-tool" id="importProject" type="button" title="选择电脑上的备份，再指定要恢复到机器的工程槽"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10V2.5m-3 3 3-3 3 3M3 11.5v2h10v-2"/></svg>恢复工程</button>
           <input id="archiveFile" type="file" accept=".gz,.json" hidden>
           <button class="machine-tool" id="importYamahaArchive" type="button">导入 Yamaha 备份</button>
@@ -195,9 +203,6 @@
           <span aria-hidden="true">→</span>
           <label>真机目标槽<select id="archiveTarget"></select></label>
         </div>
-        <div class="restore-slots restore-method" id="restoreMethod" hidden>
-          <label>传输方式<select id="archiveTransport"><option value="midi">MIDI</option><option value="wifi">Wi-Fi</option></select></label>
-        </div>
         <p id="restoreMessage" role="status"></p>
         <a id="restoreOriginal" hidden>下载覆盖前的工程</a>
         <div class="restore-actions">
@@ -206,14 +211,14 @@
           <button class="btn acc" id="restoreConfirm" type="button" disabled>继续恢复…</button>
         </div>
       </dialog>
-      <dialog class="project-restore" id="wifiBackupDialog" aria-labelledby="wifiBackupTitle">
-        <form id="wifiBackupForm">
-          <h2 id="wifiBackupTitle">Wi-Fi 备份</h2>
-          <div class="restore-slots"><label>真机工程<select id="wifiBackupSlot"></select></label></div>
+      <dialog class="project-restore" id="projectBackupDialog" aria-labelledby="projectBackupTitle">
+        <form id="projectBackupForm">
+          <h2 id="projectBackupTitle">备份工程</h2>
+          <div class="restore-slots"><label>真机工程<select id="projectBackupSlot"><option value="all">全部 8 个工程</option></select></label></div>
+          <p id="projectBackupStatus" role="status"></p>
           <div class="restore-actions">
-            <button class="btn ghost wifi-setup-open" id="wifiSetupOpen" type="button" aria-haspopup="dialog" hidden>换网络</button>
-            <button class="btn ghost" id="wifiBackupClose" type="button">关闭</button>
-            <button class="btn acc" id="wifiBackupSubmit" type="submit">下载</button>
+            <button class="btn ghost" id="projectBackupClose" type="button">关闭</button>
+            <button class="btn acc" id="projectBackupSubmit" type="submit">下载</button>
           </div>
         </form>
       </dialog>
@@ -308,8 +313,8 @@
 <script src="src/device/pattern-steps.js"></script>
 <script src="src/device/project-archive.js"></script>
 <script src="src/device/yamaha-project-archive.js"></script>
-<script src="src/device/connection.js"></script>
 <script src="src/device/midi.js"></script>
+<script src="src/device/connection.js"></script>
 <script src="src/device/content-catalog.js"></script>
 <script src="src/device/sample-waveform.js"></script>
 <script src="src/device/sampler-trim.js"></script>
@@ -322,12 +327,20 @@
 <script src="src/device/effect-types.js"></script>
 <script src="src/device/effects.js"></script>
 <script src="src/device/arrangement-workflow.js"></script>
+<script src="src/device/panel-state.js"></script>
+<script src="src/device/playback-clock.js"></script>
+<script src="src/device/project-io.js"></script>
+<script src="src/device/draft-writer.js"></script>
 <script src="src/device/studio.js"></script>
 <script src="src/device/wifi-transfer.js"></script>
+<script src="src/device/wifi-profiles.js"></script>
+<script src="src/device/connection-setup.js"></script>
+<script src="src/device/file-operations.js"></script>
 <script src="src/device/factory-sounds.js"></script>
 <script src="src/device/asset-library.js"></script>
 <script src="src/device/library-audition.js"></script>
 <script src="src/ui/shared.js"></script>
+<script src="src/ui/studio-playback.js"></script>
 <script src="src/ui/device-settings.js"></script>
 <script src="src/ui/editor.js"></script>
 <script src="src/ui/panel-rules.js"></script>
@@ -338,22 +351,23 @@
 <script src="src/ui/fx-strips.js"></script>
 <script src="src/ui/sampler-edit.js"></script>
 <script src="src/ui/machine.js"></script>
-<script src="src/ui/lesson-score.js"></script>
-<script src="src/ui/lesson-walkthrough-start.js"></script>
-<script src="src/ui/lesson-walkthrough-melody.js"></script>
-<script src="src/ui/lesson-walkthrough-finish.js"></script>
-<script src="src/ui/lesson-panel.js"></script>
-<script src="src/ui/lesson-audio.js"></script>
+<script src="src/ui/lessons/lesson-score.js"></script>
+<script src="src/ui/lessons/lesson-walkthrough-start.js"></script>
+<script src="src/ui/lessons/lesson-walkthrough-melody.js"></script>
+<script src="src/ui/lessons/lesson-walkthrough-finish.js"></script>
+<script src="src/ui/lessons/lesson-panel.js"></script>
+<script src="src/ui/lessons/lesson-audio.js"></script>
 <script src="src/ui/piano-roll.js"></script>
 <script src="src/ui/step-window.js"></script>
+<script src="src/ui/sequence-inspector.js"></script>
+<script src="src/ui/step-detail.js"></script>
 <script src="src/ui/sequencer.js"></script>
 <script src="src/ui/palette-comparison.js"></script>
 <script src="src/ui/arrangement.js"></script>
-<script src="src/ui/lessons.js"></script>
-<script src="src/ui/lesson-reference.js"></script>
+<script src="src/ui/lessons/lessons.js"></script>
+<script src="src/ui/lessons/lesson-reference.js"></script>
 <script src="src/ui/project-archive.js"></script>
-<script src="src/ui/yamaha-project-archive.js"></script>
-<script src="src/ui/wifi-backup.js"></script>
+<script src="src/ui/wifi-setup.js"></script>
 <script src="src/ui/wireless-connection.js"></script>
 <script src="src/ui/content-catalog.js"></script>
 <script src="src/ui/start.js"></script>

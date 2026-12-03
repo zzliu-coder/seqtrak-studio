@@ -1,15 +1,20 @@
-/* Export all slots, or restore one slot selected from a Studio archive. */
+/* Export all slots and restore projects from Studio or Yamaha backups. */
 (function () {
   'use strict';
-  var ST = window.ST, UI = window.UI, M = ST.model, $ = UI.$, archive = window.SeqtrakProjectArchive;
+  var ST = window.ST, UI = window.UI, M = ST.model, $ = UI.$, archive = window.SeqtrakProjectArchive, files = window.SeqtrakFiles;
   var button = $('backupProjects'), picker = $('archiveFile'), dialog = $('restoreDialog');
   var source = $('archiveSource'), target = $('archiveTarget'), original = $('restoreOriginal'), confirm = $('restoreConfirm');
-  var transport = $('archiveTransport'), recent = $('restoreRecent'), title = $('restoreTitle'), archiveName = $('archiveName');
+  var recent = $('restoreRecent'), title = $('restoreTitle'), archiveName = $('archiveName');
   var saveImport = $('restoreSaveImport');
+  var backupDialog = $('projectBackupDialog'), backupSlot = $('projectBackupSlot'), backupSubmit = $('projectBackupSubmit');
+  var backupStatus = $('projectBackupStatus'), backupClose = $('projectBackupClose');
   var entries = [], fromRecovery = false, working = false;
   var emptyOption = function () { return new Option('选择工程', ''); };
   target.add(emptyOption());
-  for (var slot = 1; slot <= 8; slot++) target.add(new Option('工程 ' + slot, slot));
+  for (var slot = 1; slot <= 8; slot++) {
+    target.add(new Option('工程 ' + slot, slot));
+    backupSlot.add(new Option('工程 ' + slot, slot));
+  }
 
   function recovery(mode, action) {
     return new Promise(function (resolve, reject) {
@@ -56,13 +61,15 @@
     dialog.showModal();
   }
   function paint() {
-    var connected = ST.isDuplex(), active = M.playing || M.recording || M.recordPending || M.sampling;
-    button.disabled = working || !connected || active || !!M.busy;
-    button.title = !connected ? '连接机器后可导出工程' : active ? '停播后可导出工程' : '导出 8 个工程';
+    var active = M.playing || M.recording || M.recordPending || M.sampling;
+    var reason = ST.connection.files().problem || (active ? '停播后可传输工程' : '');
+    button.disabled = backupSubmit.disabled = working || !!M.busy || !!reason;
+    button.title = reason || '下载一份或全部工程备份';
+    backupClose.disabled = backupSlot.disabled = working;
+    backupStatus.textContent = working ? '' : reason;
     $('importProject').disabled = recent.disabled = working || !!M.busy;
-    transport.disabled = source.disabled = target.disabled = $('restoreClose').disabled = saveImport.disabled = working;
+    source.disabled = target.disabled = $('restoreClose').disabled = saveImport.disabled = working;
     var entry = entries.find(function (slot) { return slot.slot === Number(source.value); });
-    var reason = !connected ? '连接 MIDI 后可恢复工程' : active ? '停播后可恢复工程' : '';
     confirm.disabled = working || !!M.busy || !entry || !target.value || !!reason;
     $('restoreMessage').textContent = working ? '' : reason;
   }
@@ -76,11 +83,18 @@
     link.click();
     setTimeout(function () { URL.revokeObjectURL(link.href); }, 10000);
   };
-  button.onclick = async function () {
+  button.onclick = function () { backupDialog.showModal(); backupSlot.focus(); };
+  backupClose.onclick = function () { backupDialog.close(); };
+  backupDialog.oncancel = function (event) { if (working) event.preventDefault(); };
+  $('projectBackupForm').onsubmit = async function (event) {
+    event.preventDefault();
+    var project = backupSlot.value === 'all' ? null : Number(backupSlot.value) - 1;
     working = true; paint();
     try {
-      var slots = await ST.backupProjects();
-      UI.downloadFile(await archive.encode(slots.map(function (frames, i) { return { slot: i + 1, frames: frames }; })));
+      var result = await files.backup(project);
+      UI.downloadFile(result.file);
+      backupDialog.close();
+      UI.success(project == null ? '已备份 8 个工程' : '已备份工程 ' + (project + 1));
     } catch (error) { UI.error(error.message); }
     finally { working = false; paint(); }
   };
@@ -102,6 +116,19 @@
     if (!file) return;
     picker.value = '';
     UI.openProjectRestore(file);
+  };
+  var yamahaImport = $('importYamahaArchive'), yamahaFolder = $('yamahaArchiveFolder');
+  yamahaImport.onclick = function () { yamahaFolder.click(); };
+  yamahaFolder.onchange = async function () {
+    var files = Array.from(yamahaFolder.files);
+    if (!files.length) return;
+    yamahaFolder.value = '';
+    yamahaImport.disabled = true;
+    yamahaImport.textContent = '读取备份…';
+    try {
+      await UI.openProjectRestore(await window.SeqtrakYamahaArchive.convert(files), { offerDownload: true });
+    } catch (error) { UI.error(error.message); }
+    finally { yamahaImport.disabled = false; yamahaImport.textContent = '导入 Yamaha 备份'; }
   };
   recent.onclick = async function () {
     working = true; paint();
@@ -155,8 +182,7 @@
             action: '替换试编快照'
           })) return;
           if (M.project !== project) throw new Error('工程已切换，请重新选择快照');
-          var [frames] = await ST.backupProjects({ project: project });
-          var file = await archive.encode([{ slot: project + 1, frames: frames }]);
+          var { file } = await files.backup(project);
           await recovery('readwrite', function (store) { return store.put(file, key); });
           UI.success('已保存工程 ' + (project + 1) + ' 的试编快照');
         } catch (error) { UI.error(error.message); }
@@ -171,7 +197,7 @@
     if (fromRecovery) showRecoveryDownload();
     paint();
   };
-  target.onchange = transport.onchange = paint;
+  target.onchange = paint;
   original.onclick = async function (e) {
     if (!fromRecovery || original.download) return;
     e.preventDefault();
@@ -198,25 +224,16 @@
     working = true; paint();
     try {
       if (fromRecovery) [entry] = await archive.read(await recoveryFile(entry.slot));
-      var image = archive.image(entry);
-      await ST.restoreArchivedProject({
-        project: destination - 1,
-        image: image,
-        overWifi: transport.value === 'wifi' ? function (save, write) {
-          return window.SeqtrakWifi.restore(destination, entry.slot, image, save, write);
-        } : null,
-        readBackOverWifi: function () { return window.SeqtrakWifi.readProject(destination); },
-        onBackup: async function (frames) {
-          var before = await archive.encode([{ slot: destination, frames: frames }]);
-          clearOriginal();
-          original.textContent = '下载覆盖前的工程';
-          original.href = URL.createObjectURL(before); original.download = before.name; original.hidden = false;
-          try { await recovery('readwrite', function (store) { return store.put(before, destination); }); }
-          catch (_) { throw new Error('无法保存覆盖前备份，工程未覆盖。可以先下载原工程。'); }
-          backupSaved = true;
-          recent.hidden = false;
-          original.click();
-        }
+      await files.restore(entry, destination, async function (frames) {
+        var before = await archive.encode([{ slot: destination, frames: frames }]);
+        clearOriginal();
+        original.textContent = '下载覆盖前的工程';
+        original.href = URL.createObjectURL(before); original.download = before.name; original.hidden = false;
+        try { await recovery('readwrite', function (store) { return store.put(before, destination); }); }
+        catch (_) { throw new Error('无法保存覆盖前备份，工程未覆盖。可以先下载原工程。'); }
+        backupSaved = true;
+        recent.hidden = false;
+        original.click();
       });
       dialog.close();
       UI.success('工程 ' + destination + ' 已恢复并读回');

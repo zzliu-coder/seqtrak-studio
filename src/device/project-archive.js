@@ -41,7 +41,7 @@
     });
   }
 
-  function image(entry) {
+  function image(entry, Image = window.SeqtrakProjectImage) {
     var count = entry.frames.filter(function (frame) { return frame.slice(16, 18) === '06'; }).length, index = 0;
     if (!count) throw new Error('备份没有工程主体');
     var frames = entry.frames.map(function (encoded, i) {
@@ -66,8 +66,10 @@
       if (!valid || checksum % 128) throw new Error('工程 ' + entry.slot + ' 的第 ' + (i + 1) + ' 块损坏或缺失');
       return bytes;
     });
-    return new window.SeqtrakProjectImage(frames);
+    return new Image(frames);
   }
 
-  window.SeqtrakProjectArchive = { encode: encode, read: read, image: image };
+  var archive = { encode: encode, read: read, image: image };
+  if (typeof module === 'object' && module.exports) module.exports = archive;
+  if (typeof window !== 'undefined') window.SeqtrakProjectArchive = archive;
 })();

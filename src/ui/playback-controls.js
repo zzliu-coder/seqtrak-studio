@@ -3,12 +3,12 @@
   'use strict';
   const UI = window.UI, ST = window.ST, M = ST.model, h = UI.h;
 
-  UI.createPlaybackControls = function ({ visible, length, canLoop, patternLoop, onRangeChange, trackMuted, onMixChange, cellSelection, clearCellSelection }) {
+  UI.createPlaybackControls = function ({ visible, length, canLoop, repeatScope, onRangeChange, trackMuted, onMixChange, cellSelection, clearCellSelection }) {
     const root = h('div', { class: 'audition-tools', role: 'group', 'aria-label': '播放选区与轨道' });
     const clear = h('button', { class: 'btn ghost', type: 'button', title: '清除选区 · Esc' }, '清除选区');
-    const repeat = (canLoop || patternLoop) && h('button', {
-      class: 'btn ghost audition-repeat', type: 'button', 'aria-label': patternLoop ? '循环播放' : '循环所在段落',
-      title: patternLoop ? '循环播放，关闭后只播一次' : '循环所在段落，关闭后从该段顺播', 'aria-pressed': 'true'
+    const repeat = (canLoop || repeatScope) && h('button', {
+      class: 'btn ghost audition-repeat', type: 'button', 'aria-label': '循环所在段落',
+      title: '循环所在段落，关闭后从该段顺播', 'aria-pressed': 'true'
     }, '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 5H5a2 2 0 0 0-2 2v2m7-6 2 2-2 2M4 11h7a2 2 0 0 0 2-2V7m-7 6-2-2 2-2"/></svg>');
     root.append(clear);
     if (repeat) root.append(repeat);
@@ -84,16 +84,24 @@
       root.hidden = !visible() || !tracks && !selected;
       clear.hidden = !selected && !cellSelection?.();
       if (repeat) {
-        repeat.hidden = patternLoop ? !patternLoop() : !selected || !canLoop(selected);
-        repeat.disabled = M.playing;
-        repeat.setAttribute('aria-pressed', String(loop));
+        const scope = repeatScope?.(), song = scope === 'song';
+        repeat.hidden = !repeatScope && (!selected || !canLoop(selected));
+        repeat.disabled = song ? !ST.isDuplex() || !ST.hasCurrentProject() || !M.transportKnown ||
+          !!M.busy || M.recording || M.recordPending || M.sampling || M.playing && M.sceneLoop : M.playing || scope === 'readSong';
+        if (repeatScope) {
+          repeat.setAttribute('aria-label', song ? '循环整曲' : '循环播放');
+          repeat.title = song ? '循环整曲，关闭后播完停止' : scope === 'readSong' ? '读取编排后可设置循环' :
+            scope === 'audition' ? '循环选区，关闭后只播一次' :
+            '循环当前 Pattern，关闭后只播一次';
+        }
+        repeat.setAttribute('aria-pressed', String(song ? M.songPlayMode === 1 : loop));
       }
       for (const marker of markers) {
         marker.node.classList.toggle('audition-selected', !!selected && marker.end > selected.start && marker.start < selected.end);
         marker.node.classList.toggle('audition-unavailable', marker.start >= end);
       }
       paintTracks?.();
-      UI.paintHeader?.();
+      UI.paintPlayback();
     }
     function clearRange() {
       range = null; anchor = undefined;
@@ -104,7 +112,11 @@
       clearRange();
     }
     clear.onclick = () => { clearSelection(); document.getElementById('tPlay').focus({ preventScroll: true }); };
-    if (repeat) repeat.onclick = () => { loop = !loop; paint(); };
+    if (repeat) repeat.onclick = () => {
+      if (repeatScope?.() === 'song') { void UI.toggleSongRepeat(); return; }
+      loop = !loop;
+      paint();
+    };
 
     function bindRuler(node) {
       ruler = node;
@@ -170,11 +182,11 @@
       paint();
     });
     ST.on(event => {
-      if (event.type === 'change' && ['project', 'projectRestored'].includes(event.what)) {
+      if (event.type === 'change' && !event.reconnected && ['project', 'projectRestored'].includes(event.what)) {
         if (tracks) tracks.open = false;
         clearRange();
       } else if (event.type === 'ports' || event.type === 'progress' || event.type === 'change' &&
-          ['playing', 'mute', 'solo', 'mode'].includes(event.what)) paint();
+          ['playing', 'mute', 'solo', 'mode', 'song', 'songPlayMode', 'sceneLoop', 'recording', 'sampling'].includes(event.what)) paint();
     });
     return { root, bindRuler, clearRange, paint, selection, loopEnabled: () => loop };
   };

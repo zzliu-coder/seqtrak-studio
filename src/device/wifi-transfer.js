@@ -35,10 +35,6 @@
       var result = await fetch('/wifi/status', { method: 'POST', headers: { 'X-Seqtrak-Host': host } });
       return result.status === 204;
     },
-    confirmConnection: async function (slot) {
-      var result = await send('backup/' + slot, await hostAddress());
-      await result.arrayBuffer();
-    },
     backup: function (slots) {
       var download = async function () {
         var host = await hostAddress();
@@ -72,13 +68,17 @@
       };
     },
     restore: async function (destination, sourceSlot, source, save, inContentMode) {
-      var prepared;
+      var session = ST.connection.session, prepared;
+      function assertSession() {
+        if (session !== ST.connection.session) throw new Error('连接已切换，恢复已中止');
+      }
       var restoreOnce = async function () {
         var host = await hostAddress();
         prepared = await send('prepare/' + destination, host);
         var [previous] = await archive.read(await prepared.blob());
         await save(archive.image(previous).blocks);
         var file = await archive.encode([{ slot: sourceSlot, frames: source.blocks }]);
+        assertSession();
         var result = await send('restore/' + destination, host, {
           headers: { 'X-Seqtrak-Restore': prepared.headers.get('X-Seqtrak-Restore') }, body: file
         });
@@ -98,7 +98,12 @@
       }
       // A failed preflight has not started a write. Reopen the read once.
       await new Promise(function (resolve) { setTimeout(resolve, 2200); });
+      assertSession();
       return inContentMode(restoreOnce);
+    },
+    sampleIdentity: async function (number) {
+      var response = await send('sample-identity/' + number, await hostAddress());
+      return response.json();
     },
     importFile: function (file, isSample) {
       return ST.transferAssetOverWifi(async function () {
